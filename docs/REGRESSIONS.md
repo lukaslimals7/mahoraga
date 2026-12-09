@@ -16,6 +16,25 @@ test for anything new; if a fix has no test, it will regress.
 3. **`./run-tests.sh`** — one command, one exit code. `tests/test_ledger.py` fails if
    a row names a test that doesn't exist.
 
+**Good practices — read this before you run anything.** These are rules, not
+suggestions; they exist because breaking them has already bitten us.
+
+- **Clean up temp files after every test run.** `./run-tests.sh` already does it:
+  it runs the suite inside a throwaway `TMPDIR` and deletes it on exit. If you run
+  a test by hand, point `TMPDIR` at a scratch dir and `rm -rf` it when done. Never
+  leave `maho-*`/`tmp*` dirs, `.env` files, configs, or memory data behind in
+  `/tmp` — a leftover `.env` or config is a compromise vector.
+- **Never put real credentials in temp scripts, ad-hoc files, or logs.** Read them
+  from `.env` at runtime. If a secret lands in a file by accident, delete the file
+  *and* rotate the credential.
+- **Rotating beats deleting.** If a key was ever printed, pasted, or logged,
+  deleting the copy does not un-leak it — revoke it at the provider and issue a new
+  one. A backup (`/backup`, `python -m mahoraga.migrate`) can also contain keys:
+  treat the zip as secret, mode 600, encrypted.
+- **Don't leave the agent's own state exposed either.** `~/.hermes/.env`,
+  `~/.mahoraga/.env`, and the session DB are legitimate holders; keep their
+  permissions tight and rotate anything you suspect.
+
 | # | Symptom | Cause | Fix | Guarded by |
 |---|---|---|---|---|
 | 1 | Wheel looked "pressed and compressed" | Art is parametric (`rx = w*0.285`, `ry = h*0.245`), so shape follows the w/h ratio; height was shrunk while width stayed fixed | Scale both axes from `_WHEEL_ASPECT`, and never render below the 21-row design height | `test_stream_order.py` (wheel modes) |

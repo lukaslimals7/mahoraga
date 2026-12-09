@@ -232,6 +232,23 @@ Or drop it inside `register_all()` in `mahoraga/plugins/__init__.py`, or in your
 
 ---
 
+## Testing & hygiene
+
+```bash
+./run-tests.sh          # every test, one exit code
+./run-tests.sh -q       # failures + summary only
+./run-tests.sh memory   # only matching files
+```
+
+The suite is plain Python (no pytest) and runs each test inside a throwaway
+`TMPDIR` that it deletes on exit — a run never leaves configs, `.env` files or
+memory data behind in `/tmp`. If you run a test by hand, do the same: point
+`TMPDIR` at a scratch dir and remove it when done.
+
+House rules — clean temp files after every run, never put real credentials in temp
+scripts or logs, and rotate (don't just delete) a leaked key — are spelled out at
+the top of [docs/REGRESSIONS.md](docs/REGRESSIONS.md).
+
 ## Architecture
 
 ```
