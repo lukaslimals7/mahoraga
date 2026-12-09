@@ -6,9 +6,12 @@ Run: python3 tests/test_email_tools.py
 """
 import os
 import sys
+import tempfile
 import types
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+# Keep every draft/pending file in a throwaway home, never the user's ~/.mahoraga.
+os.environ["MAHORAGA_HOME"] = tempfile.mkdtemp()
 from mahoraga.tools.registry import Registry
 from mahoraga.gateway import email_tools as et
 from mahoraga.gateway.email_gateway import EmailConfig
@@ -37,7 +40,7 @@ et.register_email_tools(reg)
 names = {t["function"]["name"] for t in reg.schemas()}
 for expected in ("email_list", "email_read", "email_search",
                  "email_draft", "email_reply", "email_send",
-                 "email_cancel", "email_set_signature"):
+                 "email_cancel", "email_pending", "email_set_signature"):
     check(f"registered {expected}", expected in names, True)
 
 
@@ -178,6 +181,26 @@ et._DRAFTS["poison"] = {"to": "x@y.com", "subject": "s",
 et._approve_send = lambda draft: True
 check("send re-validates the body", et.email_send("poison").startswith('{"error"'), True)
 check("poisoned draft kept, not consumed", "poison" in et._DRAFTS, True)
+
+
+# ---- 5c. shared draft store: gateway draft -> pending -> approve -> send --
+from mahoraga.gateway import email_drafts as _ed
+_ed.save({"id": "gabc123", "to": "carol@example.com", "subject": "Re: Hi",
+          "body": "Hi Carol,\n\nThanks for the note.", "attachments": [],
+          "in_reply_to": "<m@1>", "references": "<m@1>", "origin": "gateway"})
+pend = et.email_pending()
+contains("pending lists the gateway draft", "gabc123", pend)
+contains("pending says NOT sent", "NOT sent", pend)
+contains("pending marks the thread", "same thread", pend)
+et._approve_send = lambda draft: True
+res = et.email_send("gabc123")
+check("send a store draft by id", res.startswith("sent to carol@example.com"), True)
+check("store draft consumed", _ed.get("gabc123"), None)
+
+_ed.save({"id": "gcancel", "to": "x@y.com", "subject": "s", "body": "hi",
+          "attachments": [], "in_reply_to": "", "references": "", "origin": "gateway"})
+check("cancel removes a store draft", et.email_cancel("gcancel"), "discarded draft gcancel")
+check("cancelled draft gone from store", _ed.get("gcancel"), None)
 
 
 # ---- 6. new email; denial keeps the draft; approve later ------------------

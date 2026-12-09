@@ -53,8 +53,9 @@ names work, so it slots into an existing setup without renaming anything.
 
 ### 3. That's it
 
-Leave it running (`Ctrl+C` stops it). New email will be answered by whatever
-model Mahoraga is configured to use. Optional knobs:
+Leave it running (`Ctrl+C` stops it). New email gets a reply **drafted** in the
+same thread by whatever model Mahoraga is configured to use — *not sent* until
+you approve it in the agent. (Prefer hands-off? Set `EMAIL_AUTOREPLY=1`.) Knobs:
 
 | Env var | Default | Meaning |
 |---|---|---|
@@ -62,6 +63,7 @@ model Mahoraga is configured to use. Optional knobs:
 | `EMAIL_SMTP_HOST` / `EMAIL_SMTP_PORT` | `smtp.gmail.com` / `587` | send server |
 | `EMAIL_POLL_INTERVAL` | `15` | seconds between inbox checks |
 | `EMAIL_ALLOWED_USERS` | *(empty = anyone)* | comma list; only these senders get replies |
+| `EMAIL_AUTOREPLY` | *(off)* | `1` = send replies automatically instead of drafting for approval |
 
 ### Commands
 
@@ -75,19 +77,35 @@ python -m mahoraga.gateway disable  # clear a stuck enabled marker
 
 ### What it will and won't answer
 
-- **Answers:** mail from real people (you, or anyone in `EMAIL_ALLOWED_USERS`
-  if that's set).
+- **Drafts replies to:** mail from real people (you, or anyone in
+  `EMAIL_ALLOWED_USERS` if that's set) — in-thread, and only sent after you approve.
 - **Ignores:** newsletters, `noreply@` / `bounce` / `mailer-daemon` addresses,
   and anything carrying `List-Unsubscribe`, `List-Id`, or `Precedence: bulk`.
   This keeps it from replying to marketing mail or auto-responders.
 - **Never answers itself** — mail from the account's own address is skipped.
 
+### Reply mode — draft first (default)
+
+When a new human email arrives the gateway:
+
+1. asks your configured model for just the reply body (no subject, no chatter);
+2. runs it through the outgoing guard;
+3. stores a **threaded draft** (`In-Reply-To` / `References`, `Re:` subject) in
+   `~/.mahoraga/email_drafts.json` (mode 600) and logs `draft <id> ready — NOT sent`.
+
+It does **not** send. The TUI status bar then shows `✉ 1 draft not sent`. Ask the
+agent *"show my drafts"* (it calls `email_pending`) and approve one; it calls
+`email_send(<id>)`, which shows the approval card and only then sends — in the
+same thread. `EMAIL_AUTOREPLY=1` restores automatic sending for anyone who wants
+it (the outgoing guard still applies).
+
 ---
 
 ## Asking the agent about your mail (tools)
 
-The gateway *auto-replies* in the background. Separately, the agent itself has
-four email tools wired to the **same credentials**, so you can just talk to it:
+The gateway *drafts* replies in the background and never sends them on its own.
+The agent has email tools wired to the **same credentials**, so you can review,
+approve, and send:
 
 | Tool | What it does |
 |---|---|
@@ -98,6 +116,7 @@ four email tools wired to the **same credentials**, so you can just talk to it:
 | `email_draft` | compose a **new** email (separate thread); requires `new_thread=true`; optional file attachments — does not send |
 | `email_send` | send a draft by id — **after** the user approves (opens a confirm prompt) |
 | `email_cancel` | discard a draft |
+| `email_pending` | list reply drafts that are ready but **not sent** — approve with `email_send` |
 | `email_set_signature` | set/clear your signature (used when you tell Mahoraga to remember it) |
 
 Sending is deliberately two-step: the agent **drafts**, you **review** the

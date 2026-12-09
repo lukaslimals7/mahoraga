@@ -174,6 +174,41 @@ check("clean reply keeps content", "Thanks for the note" in body_txt, True)
 check("clean reply drops agent name", "Mahoraga" in body_txt, False)
 
 
+# ---- 6c. a new mail becomes a threaded draft, not an auto-send ------------
+import tempfile as _tf3
+_old_home = os.environ.get("MAHORAGA_HOME")
+os.environ["MAHORAGA_HOME"] = _tf3.mkdtemp()
+os.environ.pop("EMAIL_AUTOREPLY", None)
+from mahoraga.gateway import email_drafts as _edrafts
+
+
+class _DraftAgent:
+    def send(self, text):
+        return "Hi Alice,\n\nThanks for the note."
+
+
+gw_draft = EmailGateway(EmailConfig(address="bot@example.com", password="x"),
+                        _DraftAgent())
+gw_draft._smtp = lambda: fake_smtp  # type: ignore[assignment]  # must not be called
+sent_before = len(fake_smtp.sent_msgs)
+incoming3 = InboundEmail(uid=b"3", sender_addr="alice@example.com",
+                         sender_name="Alice", subject="Question",
+                         body="hello", message_id="<m@3>")
+gw_draft._answer(incoming3)
+_pending = _edrafts.all_drafts()
+check("arrival drafts, does not send", len(_pending), 1)
+check("draft id is a gateway id", _pending[0]["id"].startswith("g"), True)
+check("draft threads to original", _pending[0]["in_reply_to"], "<m@3>")
+check("draft subject is Re:", _pending[0]["subject"], "Re: Question")
+check("draft body is clean", _pending[0]["body"], "Hi Alice,\n\nThanks for the note.")
+check("nothing was sent on arrival", len(fake_smtp.sent_msgs), sent_before)
+
+if _old_home is None:
+    os.environ.pop("MAHORAGA_HOME", None)
+else:
+    os.environ["MAHORAGA_HOME"] = _old_home
+
+
 # ---- 7. config from env ---------------------------------------------------
 os.environ["GMAIL_ADDRESS"] = "env@bot.com"
 os.environ["GMAIL_APP_PASSWORD"] = "secret"

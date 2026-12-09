@@ -131,7 +131,8 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 
 ### Email gateway
 - **Answer your inbox as Mahoraga** — run one command, hand it a Gmail address and
-  an App Password, and every new human email gets answered and replied to, in-thread.
+  an App Password, and every new human email gets a reply **drafted in-thread** —
+  never auto-sent. You approve it; the status bar shows `✉ N draft not sent`.
 - **Two-line setup** — put `GMAIL_ADDRESS` + `GMAIL_APP_PASSWORD` in
   `~/.mahoraga/.env`, or just run `python -m mahoraga.gateway` and it prompts
   (hidden input), verifies the connection, and offers to save.
@@ -141,7 +142,7 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 - **Correct threading** — replies carry `In-Reply-To` / `References`, so they land
   in the same thread in Gmail, not as new messages.
 - **Ask the agent to check / reply / send mail** — `email_list`, `email_read`,
-  `email_search`, `email_reply`, `email_draft`, `email_send` tools use the same
+  `email_search`, `email_pending`, `email_reply`, `email_draft`, `email_send` tools use the same
   credentials. Sending is **draft-first**: the agent composes, you review, you
   approve, it sends. Replies always thread into the original message (it refuses
   to start a new thread unless you explicitly ask for a new email), and it can

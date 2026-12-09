@@ -1046,6 +1046,18 @@ def cli():
         screen.status_left_extra = f"{short} ({branch})" if branch else short
         extra = "" if agent.cfg.get("reasoning", True) else " · no-think"
         screen.status_right_extra = f"({agent.active_name()}) {agent.current_model()}{extra}"
+        # Surface reply drafts the gateway has prepared but NOT sent, so the user
+        # sees them (and can approve) without having to ask.
+        drafts_n = 0
+        try:
+            from ..gateway import email_drafts, email_state
+            if email_state.is_enabled():
+                drafts_n = email_drafts.count()
+        except Exception:
+            drafts_n = 0
+        if drafts_n:
+            label = "draft" if drafts_n == 1 else "drafts"
+            screen.status_right_extra += f" · ✉ {drafts_n} {label} not sent"
         screen._max_context = agent.context_window
 
     def on_tool(name, args):

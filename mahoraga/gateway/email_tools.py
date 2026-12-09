@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import email as _email_lib
 import imaplib
-import itertools
 import json
 import mimetypes
 import os
@@ -32,7 +31,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formatdate, parseaddr
 
-from . import email_state
+from . import email_drafts, email_state
 from .email_gateway import EmailConfig, _decode_mime_header, _extract_body
 from .email_text import (agent_chatter, prepare_outgoing, sanitize_body,
                          strip_self_signoff as _strip_self_signoff)
@@ -197,7 +196,6 @@ def email_search(query: str, count: int = 10, folder: str = "INBOX") -> str:
 # (which never sends), shows the preview to the user, and only calls email_send
 # after the user approves — send always goes through the approval prompt.
 _DRAFTS: dict[str, dict] = {}
-_DRAFT_SEQ = itertools.count(1)
 
 # Body cleaning + chatter guardrails live in `email_text` (shared with the gateway).
 
@@ -371,10 +369,13 @@ def email_draft(to: str = "", subject: str = "", body: str = "",
         return json.dumps({"error": "no valid recipient — pass `to` (or reply_to_uid)"})
     subject = (subject or "").strip() or "(no subject)"
 
-    did = f"d{next(_DRAFT_SEQ)}"
-    _DRAFTS[did] = {"to": to, "subject": subject, "body": body,
-                    "attachments": files,
-                    "in_reply_to": in_reply_to, "references": references}
+    # A unique id across sessions (the on-disk store outlives this process).
+    did = f"d{uuid.uuid4().hex[:6]}"
+    draft = {"id": did, "to": to, "subject": subject, "body": body,
+             "attachments": files, "in_reply_to": in_reply_to,
+             "references": references, "origin": "agent"}
+    _DRAFTS[did] = draft
+    email_drafts.save(draft)
     if in_reply_to:
         head = (f"Draft {did} ready — REPLY in the same thread — NOT sent yet.\n"
                 f"To: {to}\n"
@@ -388,8 +389,8 @@ def email_draft(to: str = "", subject: str = "", body: str = "",
         head
         + _attachment_summary(files or [])
         + "----\n" + (body or "") + "\n----\n"
-        f"Show this to the user. Only call email_send(\"{did}\") if they approve "
-        f"this exact draft. Never add your own signature."
+        f"Status: DRAFT — NOT sent yet. Show this to the user and ask for approval; "
+        f"call email_send(\"{did}\") only if they say yes. Never add your own signature."
     )
 
 
@@ -417,7 +418,7 @@ def email_send(draft_id: str) -> str:
         return err
     assert cfg is not None
     key = str(draft_id).strip()
-    draft = _DRAFTS.get(key)
+    draft = _DRAFTS.get(key) or email_drafts.get(key)
     if not draft:
         return json.dumps({"error": f"no draft {draft_id!r} — create one with email_draft"})
     if not _approve_send(draft):
@@ -458,6 +459,7 @@ def email_send(draft_id: str) -> str:
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"error": f"SMTP: {exc}"})
     _DRAFTS.pop(key, None)
+    email_drafts.remove(key)
     tail = f" — with {len(files)} attachment(s)" if files else ""
     return f"sent to {draft['to']} — subject: {draft['subject']}{tail}"
 
@@ -465,9 +467,30 @@ def email_send(draft_id: str) -> str:
 def email_cancel(draft_id: str) -> str:
     """Discard a draft without sending."""
     key = str(draft_id).strip()
-    if _DRAFTS.pop(key, None) is not None:
+    gone = _DRAFTS.pop(key, None) is not None
+    gone = email_drafts.remove(key) or gone
+    if gone:
         return f"discarded draft {key}"
     return f"no draft {draft_id!r}"
+
+
+def email_pending() -> str:
+    """List drafts that are ready but NOT sent yet (e.g. auto-drafted on arrival)."""
+    cfg, err = _config()
+    if err:
+        return err
+    items = email_drafts.all_drafts()
+    if not items:
+        return "no drafts pending — nothing to approve"
+    lines = [f"{len(items)} draft(s) ready — NOT sent yet:"]
+    for d in items:
+        kind = "REPLY in the same thread" if d.get("in_reply_to") else "NEW THREAD"
+        preview = " ".join((d.get("body") or "").split())
+        lines.append(f"- {d.get('id')} | to {d.get('to')} | {d.get('subject')} | "
+                     f"{kind} | {_short(preview, 90)}")
+    lines.append("Show these to the user and ask before sending; call "
+                 "email_send(<id>) only if they approve.")
+    return "\n".join(lines)
 
 
 def email_set_signature(signature: str = "") -> str:
@@ -501,7 +524,9 @@ def register_email_tools(reg) -> None:
         "List the user's email inbox (IMAP). Use THIS whenever the user asks to "
         "check / show / see their email or inbox — do NOT use the shell or the "
         "`mail` command for email. Returns sender, subject, date, read-state and "
-        "UID for each message; pass a UID to email_read to read one.",
+        "UID for each message; pass a UID to email_read to read one. After "
+        "listing, also call email_pending to surface any reply drafts that are "
+        "ready but NOT sent yet.",
         {"type": "object", "properties": {
             "count": {"type": "integer", "default": 10,
                       "description": "how many recent messages to list (1-50)"},
@@ -595,6 +620,15 @@ def register_email_tools(reg) -> None:
             "draft_id": {"type": "string"}},
          "required": ["draft_id"]},
         email_cancel)
+
+    reg.register(
+        "email_pending",
+        "List reply drafts that are ready but NOT sent yet (e.g. auto-drafted when "
+        "a new mail arrived). Show them to the user and ask for approval; send one "
+        "with email_send(draft_id) only after the user agrees. Replies always belong "
+        "in the same thread — never start a new email for one.",
+        {"type": "object", "properties": {}, "required": []},
+        email_pending)
 
     reg.register(
         "email_set_signature",

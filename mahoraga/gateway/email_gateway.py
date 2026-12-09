@@ -30,9 +30,16 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formatdate, parseaddr
 
+from . import email_drafts
 from .email_text import prepare_outgoing
 
 logger = logging.getLogger("mahoraga.gateway.email")
+
+
+def autoreply_enabled() -> bool:
+    """True only if the user opted into automatic sending (default: draft-only)."""
+    return os.environ.get("EMAIL_AUTOREPLY", "").strip().lower() in (
+        "1", "true", "yes", "on")
 
 
 # --------------------------------------------------------------------------- #
@@ -403,17 +410,44 @@ class EmailGateway:
         )
         logger.info("[email] answering %s — %r", incoming.sender_addr, incoming.subject[:60])
         answer = self.agent.send(prompt)
-        message_id = self.send_reply(incoming, answer)
-        if message_id:
-            logger.info("[email] replied to %s (%d chars)", incoming.sender_addr, len(answer))
-        else:
-            logger.warning("[email] reply to %s blocked by the outgoing guard — not sent",
-                           incoming.sender_addr)
+        clean, reason = prepare_outgoing(answer, self.cfg.signature())
+        if reason:
+            logger.warning("[email] no reply for %s — %s", incoming.sender_addr, reason)
+            return
+        assert clean is not None
+
+        if autoreply_enabled():          # opt-in legacy behaviour, still guarded
+            message_id = self.send_reply(incoming, clean)
+            if message_id:
+                logger.info("[email] auto-replied to %s", incoming.sender_addr)
+            else:
+                logger.warning("[email] auto-reply to %s blocked", incoming.sender_addr)
+            return
+
+        # Default: draft a threaded reply and do NOT send. The human approves.
+        subject = (incoming.subject if incoming.subject.lower().startswith("re:")
+                   else "Re: " + incoming.subject)
+        prior = self._threads.get(incoming.sender_addr, {}).get("message_id", "")
+        references = (f"{prior} {incoming.message_id}".strip() if prior
+                      else (incoming.message_id or ""))
+        did = "g" + uuid.uuid4().hex[:6]
+        email_drafts.save({
+            "id": did, "to": incoming.sender_addr, "subject": subject,
+            "body": clean, "attachments": [],
+            "in_reply_to": incoming.message_id or "",
+            "references": references, "origin": "gateway",
+        })
+        logger.info("[email] draft %s ready for %s — REPLY in the same thread — "
+                    "NOT sent (approve with email_pending / email_send)",
+                    did, incoming.sender_addr)
 
     def run(self, max_cycles: int | None = None) -> None:
         """Block, polling forever (or ``max_cycles`` times for tests)."""
         self.baseline()
-        logger.info("[email] gateway live for %s — poll %ss", self.cfg.address, self.cfg.poll_interval)
+        mode = ("auto-send (EMAIL_AUTOREPLY)" if autoreply_enabled()
+                else "draft for approval — NOT sent automatically")
+        logger.info("[email] gateway live for %s — poll %ss — reply mode: %s",
+                    self.cfg.address, self.cfg.poll_interval, mode)
         self._running = True
         cycle = 0
         try:
