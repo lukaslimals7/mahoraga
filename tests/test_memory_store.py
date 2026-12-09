@@ -98,6 +98,17 @@ bad = os.path.join(tmp, "bad.json")
 Path(bad).write_text("[1, 2, 3]")
 check("non-object bundle is rejected", raises(lambda: st.import_(bad)), True)
 
+# ---- dedupe / add / remove ----
+st.write("memory.md", "alpha\nbeta\nalpha\nGamma\nalpha")
+check("dedupe removes duplicate lines", st.dedupe("memory.md"), 2)
+check("dedupe keeps order", st.read("memory.md"), "alpha\nbeta\nGamma\n")
+check("add new fact returns True", st.add("memory.md", "delta"), True)
+check("add duplicate returns False", st.add("memory.md", "  DELTA  "), False)
+check("no duplicate written", st.read("memory.md"), "alpha\nbeta\nGamma\ndelta\n")
+check("append dedupes too", st.append("memory.md", "alpha"), False)
+check("remove counts matches", st.remove("memory.md", "alph"), 1)
+check("remove actually removed", "alpha" in st.read("memory.md"), False)
+
 print()
 if fails:
     print(f"{len(fails)} FAILED: {fails}")

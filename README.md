@@ -60,8 +60,8 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 - Shell: `shell`, `bash`, `run_command` (persistent session — `cd` sticks), `process_manage` (background jobs)
 - Files: `read_file`, `write_file`, `edit_file`, `list_dir`, `search_files`
 - Web: `http_get`, `web_search`, `web_extract`
-- Email: `email_list`, `email_read`, `email_search`, `email_draft`, `email_send`, `email_cancel`, `email_set_signature` (IMAP/SMTP, same creds as the gateway)
-- Memory: `remember`, `recall`, `memory_read`, `session_search`
+- Email: `email_list`, `email_read`, `email_search`, `email_reply`, `email_draft`, `email_send`, `email_cancel`, `email_set_signature` (IMAP/SMTP, same creds as the gateway)
+- Memory: `remember`, `forget`, `recall`, `memory_read`, `session_search`
 - Skills: `list_skills`, `load_skill`
 - Notes: `get_notes`, `set_notes`
 - Utility: `todo_list`, `clarify`, `estimate_tokens`
@@ -82,8 +82,14 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 - **Import / export** — `/memory export <path>` writes one JSON bundle (or a
   directory of the two files); `/memory import <path>` reads it back. Move your
   memory between machines, or keep it in git.
-- **Model-facing tools** — `remember` appends a fact, `recall` searches both files,
-  `memory_read` returns them whole.
+- **Model-facing tools** — `remember` saves a durable fact (de-duplicated;
+  `scope="user"` for identity/preferences, `memory` for project/context),
+  `forget` removes one, `recall` searches both files, `memory_read` returns them
+  whole.
+- **It adapts immediately** — a memory change refreshes the live system prompt, so
+  a fact you just told it applies **this** session, not next restart. A
+  memory-discipline line in the prompt tells the model to save durable facts, apply
+  them without re-asking, and `forget` the old one when corrected.
 - **Conversation history** — every turn also lands in SQLite (`~/.mahoraga/memory.db`),
   last 30 replayed on launch. `/memory` shows recent turns, `/clear` wipes them.
   History is the log; the files are what the model *knows*.
@@ -116,11 +122,14 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 - **Correct threading** — replies carry `In-Reply-To` / `References`, so they land
   in the same thread in Gmail, not as new messages.
 - **Ask the agent to check / reply / send mail** — `email_list`, `email_read`,
-  `email_search`, `email_draft`, `email_send` tools use the same credentials.
-  Sending is **draft-first**: the agent composes, you review, you approve, it
-  sends. Your own signature is appended (`python -m mahoraga.gateway signature`);
-  a stray "— Mahoraga" sign-off is stripped. Gated by a security switch: the
-  tools only work while you've started the gateway.
+  `email_search`, `email_reply`, `email_draft`, `email_send` tools use the same
+  credentials. Sending is **draft-first**: the agent composes, you review, you
+  approve, it sends. Replies always thread into the original message (it refuses
+  to start a new thread unless you explicitly ask for a new email), and it can
+  attach files (a file or a folder). Your own signature is appended
+  (`python -m mahoraga.gateway signature`); a stray "— Mahoraga" sign-off is
+  stripped. Gated by a security switch: the tools only work while you've started
+  the gateway.
 - Full guide → [docs/EMAIL_GATEWAY.md](docs/EMAIL_GATEWAY.md).
 
 ---

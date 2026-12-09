@@ -50,6 +50,16 @@ DEFAULT_SYSTEM = (
     "When you do use tools, say briefly what you did. Be concise and honest."
 )
 
+MEMORY_DISCIPLINE = (
+    "MEMORY: You keep durable memory in memory.md and user.md (shown below when "
+    "set). When the user shares a lasting fact or preference, or says to remember "
+    "something, save it with `remember` right away (scope=\"user\" for who he is "
+    "and how he likes things; \"memory\" for project and context facts). Apply what "
+    "you already know without asking again. If he corrects a fact, `forget` the old "
+    "one and `remember` the new one. Keep each fact one self-contained sentence. "
+    "Never store passwords, API keys, or other secrets in memory."
+)
+
 DEFAULT_PROVIDERS = {
     "local": {
         "base_url": "http://127.0.0.1:8080/v1",
@@ -94,7 +104,8 @@ class Mahoraga:
         self.memory = MemoryStore(self.cfg_path.parent)
         self.skills = SkillsManager(user_dir=self.cfg_path.parent / "skills")
         register_all(self.registry, data_dir=str(self.cfg_path.parent),
-                     memory=self.memory, skills=self.skills)
+                     memory=self.memory, skills=self.skills,
+                     on_memory_change=self.refresh_system)
         self.ctx = Context(
             system_prompt=self._system_prompt(),
             max_tokens=self.cfg.get("context_window", 8192),
@@ -608,6 +619,9 @@ class Mahoraga:
                           reasoning=reasoning, on_usage=on_usage)
         mem.save_message("user", text)
         mem.save_message("assistant", answer)
+        # Re-read memory/skills so anything `remember`ed this turn is in the
+        # prompt for the next turn (the callback covers mid-turn refreshes).
+        self.refresh_system()
         return answer
 
     def new_session(self):
@@ -623,6 +637,7 @@ class Mahoraga:
         importing a skill takes effect without a restart.
         """
         system = self.cfg.get("system", DEFAULT_SYSTEM)
+        system += "\n\n" + MEMORY_DISCIPLINE
         mem_block = self.memory.inject(self.cfg.get("memory_budget", 2000))
         if mem_block:
             system += "\n\n" + mem_block

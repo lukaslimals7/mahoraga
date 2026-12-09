@@ -30,7 +30,8 @@ def _resolve(path: str) -> str:
     p = os.path.expanduser(path)
     return p if os.path.isabs(p) else os.path.join(SHELL_STATE["cwd"], p)
 
-def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None):
+def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None,
+                 on_memory_change=None):
     d = os.path.expanduser(data_dir)
     os.makedirs(d, exist_ok=True)
     notes_path = os.path.join(d, "notes.md")
@@ -195,16 +196,47 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None):
          "required": ["text"]}, estimate_tokens)
 
     # ---- persistent memory files (always injected into the system prompt) ----
-    def remember(fact: str) -> str:
-        memory.append("memory.md", fact)
-        n = len([l for l in memory.read("memory.md").splitlines() if l.strip()])
-        return f"remembered. {n} line(s) in memory.md."
+    def _memory_changed():
+        if on_memory_change:
+            try:
+                on_memory_change()
+            except Exception:
+                pass
 
-    reg.register("remember", "Store an important fact about the user or project "
-        "in persistent memory. Use when the user says to remember something.",
+    def remember(fact: str, scope: str = "memory") -> str:
+        name = ("user.md" if (scope or "").strip().lower()
+                in ("user", "profile", "identity") else "memory.md")
+        added = memory.add(name, fact)
+        _memory_changed()
+        n = len(memory.lines(name))
+        if added:
+            return f"remembered in {name}. {n} fact(s) stored."
+        return f"already known — no duplicate added ({n} fact(s) in {name})."
+
+    reg.register("remember", "Store a durable fact or preference in persistent "
+        "memory (injected into the system prompt every turn, so it survives "
+        "restarts). Use whenever the user says to remember something or shares "
+        "something worth keeping. scope='user' for who the user is / preferences, "
+        "'memory' (default) for project and context facts. One self-contained "
+        "sentence; never store passwords or API keys.",
         {"type": "object", "properties": {
-            "fact": {"type": "string", "description": "one self-contained sentence"}},
+            "fact": {"type": "string", "description": "one self-contained sentence"},
+            "scope": {"type": "string", "enum": ["memory", "user"], "default": "memory",
+                      "description": "user = identity/preferences; memory = project/context"}},
          "required": ["fact"]}, remember)
+
+    def forget(fact: str) -> str:
+        removed = (memory.remove("memory.md", fact)
+                   + memory.remove("user.md", fact))
+        _memory_changed()
+        return (f"forgot {removed} matching line(s)." if removed
+                else "nothing matched — that fact was not in memory.")
+
+    reg.register("forget", "Remove a remembered fact. Use when the user corrects "
+        "something or asks you to forget it. Matches any line containing the text.",
+        {"type": "object", "properties": {
+            "fact": {"type": "string", "description": "text to forget (substring match)"}},
+         "required": ["fact"]}, forget)
 
     def recall(query: str = "") -> str:
         hits = []

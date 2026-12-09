@@ -42,13 +42,71 @@ class MemoryStore:
     def write(self, name: str, text: str) -> None:
         self.path(name).write_text(text)
 
-    def append(self, name: str, line: str) -> None:
-        """Add one line, keeping the file a clean list of facts."""
-        line = (line or "").strip()
+    def append(self, name: str, line: str) -> bool:
+        """Add one fact, de-duplicating. Returns True if it was new."""
+        return self.add(name, line)
+
+    @staticmethod
+    def _norm(line: str) -> str:
+        return " ".join((line or "").split()).casefold()
+
+    def lines(self, name: str = "memory.md") -> list[str]:
+        """The non-blank lines currently stored (comments/blank dropped)."""
+        return [l for l in self.read(name).splitlines() if l.strip()]
+
+    def dedupe(self, name: str = "memory.md") -> int:
+        """Drop exact duplicate lines (case/whitespace-insensitive), keep order.
+
+        Returns how many duplicate lines were removed.
+        """
+        raw = self.read(name).splitlines()
+        seen: set[str] = set()
+        kept: list[str] = []
+        for line in raw:
+            if not line.strip():
+                continue
+            key = self._norm(line)
+            if key in seen:
+                continue
+            seen.add(key)
+            kept.append(line)
+        removed = len([l for l in raw if l.strip()]) - len(kept)
+        if removed:
+            self.write(name, ("\n".join(kept) + "\n") if kept else "")
+        return removed
+
+    def add(self, name: str, line: str) -> bool:
+        """Append a fact unless an equivalent line already exists.
+
+        De-duplicates the file first, so repeats collapse to one line. Returns
+        True if the fact was newly added, False if it was already present.
+        """
+        line = " ".join((line or "").split()).strip()
         if not line:
             raise ValueError("empty memory line")
+        self.dedupe(name)
+        if self._norm(line) in {self._norm(l) for l in self.lines(name)}:
+            return False
         body = self.read(name).rstrip("\n")
         self.write(name, (body + "\n" + line if body else line) + "\n")
+        return True
+
+    def remove(self, name: str, needle: str) -> int:
+        """Remove every line containing `needle` (case-insensitive). Returns count."""
+        needle = (needle or "").strip().lower()
+        if not needle:
+            return 0
+        kept, removed = [], 0
+        for line in self.read(name).splitlines():
+            if not line.strip():
+                continue
+            if needle in line.lower():
+                removed += 1
+                continue
+            kept.append(line)
+        if removed:
+            self.write(name, ("\n".join(kept) + "\n") if kept else "")
+        return removed
 
     # ---- prompt injection ----
 

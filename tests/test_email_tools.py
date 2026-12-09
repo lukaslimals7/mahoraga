@@ -36,9 +36,9 @@ reg = Registry()
 et.register_email_tools(reg)
 names = {t["function"]["name"] for t in reg.schemas()}
 for expected in ("email_list", "email_read", "email_search",
-                 "email_draft", "email_send", "email_cancel", "email_set_signature"):
+                 "email_draft", "email_reply", "email_send",
+                 "email_cancel", "email_set_signature"):
     check(f"registered {expected}", expected in names, True)
-check("no direct email_reply", "email_reply" in names, False)
 
 
 # ---- 2. sign-off stripping ------------------------------------------------
@@ -145,7 +145,8 @@ check("draft consumed", et.email_send(did).startswith('{"error"'), True)
 
 
 # ---- 6. new email; denial keeps the draft; approve later ------------------
-draft_out2 = et.email_draft(to="bob@mail.com", subject="Joke", body="Knock knock")
+draft_out2 = et.email_draft(to="bob@mail.com", subject="Joke", body="Knock knock",
+                            new_thread=True)
 did2 = draft_out2.split()[1]
 et._approve_send = lambda draft: False       # user declines
 n_before = len(FakeSMTP.sent)
@@ -156,8 +157,23 @@ et._approve_send = lambda draft: True        # user approves later
 check("send after approve", et.email_send(did2).startswith("sent to bob@mail.com"), True)
 
 check("draft rejects bad recipient",
-      et.email_draft(to="nope", subject="x", body="y").startswith('{"error"'), True)
+      et.email_draft(to="nope", subject="x", body="y", new_thread=True).startswith('{"error"'), True)
 check("cancel discards", et.email_cancel("does-not-exist").startswith("no draft"), True)
+
+# implicit new thread is refused; explicit new_thread passes
+check("implicit new thread refused",
+      et.email_draft(to="bob@mail.com", subject="s", body="b").startswith('{"error"'), True)
+
+# email_reply threads to the original message
+rout = et.email_reply(uid="101", body="Sounds good, thanks!")
+contains("reply draft says same thread", "REPLY in the same thread", rout)
+et._approve_send = lambda draft: True
+et.email_send(rout.split()[1])
+rmsg = FakeSMTP.sent[-1]
+check("email_reply To", rmsg["To"], "ada@math.org")
+check("email_reply Subject", rmsg["Subject"], "Re: Hello there")
+check("email_reply In-Reply-To", rmsg["In-Reply-To"], "<orig-101@math.org>")
+check("email_reply References", rmsg["References"], "<root@x> <orig-101@math.org>")
 
 
 # ---- 6b. signature set/clear "remember my signature" ---------------------
@@ -173,6 +189,58 @@ _SC = EmailConfig(address="bot@example.com", password="x", imap_host="imap.examp
 contains("sig applied to compose", "Open to security work", et._compose_body("Hi", _SC))
 et.email_set_signature("")
 check("sig cleared", os.path.exists(_sig_path), False)
+
+
+# ---- 6c. attachments: draft + send a PDF ---------------------------------
+import pathlib
+import tempfile as _tf2
+
+_work = pathlib.Path(_tf2.mkdtemp())
+_pdf = _work / "resume.pdf"
+_pdf.write_bytes(b"%PDF-1.4\nresume-bytes\x00\x01\x02")
+(_work / ".DS_Store").write_bytes(b"x")     # dotfile: must be skipped in dir mode
+
+et._approve_send = lambda draft: True
+d_out = et.email_draft(to="bob@mail.com", subject="CV", body="See attached.",
+                       attachments=[str(_pdf)], new_thread=True)
+contains("draft lists attachment name", "resume.pdf", d_out)
+contains("draft attachment summary", "Attachments (1)", d_out)
+did = d_out.split()[1]
+et.email_send(did)
+
+msg = FakeSMTP.sent[-1]
+check("send with attachment is multipart", msg.is_multipart(), True)
+names, types, payloads = [], [], []
+for part in msg.walk():
+    if "attachment" in str(part.get("Content-Disposition", "")):
+        names.append(part.get_filename())
+        types.append(part.get_content_type())
+        payloads.append(part.get_payload(decode=True))
+check("attachment filename", names, ["resume.pdf"])
+check("attachment mime type", types, ["application/pdf"])
+check("attachment bytes roundtrip", payloads[0] if payloads else None,
+      _pdf.read_bytes())
+
+# a directory attaches the files inside it (dotfiles skipped)
+d_out2 = et.email_draft(to="bob@mail.com", subject="CV2", body="x",
+                        attachments=[str(_work)], new_thread=True)
+et.email_send(d_out2.split()[1])
+dir_names = [p.get_filename() for p in FakeSMTP.sent[-1].walk()
+             if "attachment" in str(p.get("Content-Disposition", ""))]
+check("directory expansion attaches file, skips dotfile", dir_names, ["resume.pdf"])
+
+# missing path -> error, nothing sent
+check("missing attachment errors",
+      et.email_draft(to="bob@mail.com", subject="x", body="y",
+                     attachments=["/no/such/file.pdf"], new_thread=True).startswith('{"error"'), True)
+
+# over the per-file cap -> error (shrink the cap so we don't make a 25MB file)
+_orig_cap = et.MAX_FILE_BYTES
+et.MAX_FILE_BYTES = 4
+check("oversize attachment errors",
+      et.email_draft(to="bob@mail.com", subject="x", body="y",
+                     attachments=[str(_pdf)], new_thread=True).startswith('{"error"'), True)
+et.MAX_FILE_BYTES = _orig_cap
 
 
 # ---- 7. security gate -----------------------------------------------------

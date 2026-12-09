@@ -6,7 +6,8 @@ the inbox in a background loop). Here the agent calls a tool on demand:
     email_list   — recent messages (who / subject / date / read-state / uid)
     email_read   — one message's full body, by uid
     email_search — messages matching a keyword (IMAP TEXT search)
-    email_send   — send a plain-text email
+    email_draft  — compose a draft (text + optional file attachments), no send
+    email_send   — send a reviewed draft (attachments included), after approval
 
 Credentials come from ``EmailConfig.from_env()`` (``GMAIL_*`` / ``EMAIL_*`` in
 the environment or ``~/.mahoraga/.env``), the same place the gateway reads them,
@@ -18,10 +19,15 @@ import email as _email_lib
 import imaplib
 import itertools
 import json
+import mimetypes
 import os
+import pathlib
 import smtplib
 import ssl
 import uuid
+from email import encoders
+from email.mime.base import MIMEBase
+from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formatdate, parseaddr
 
@@ -226,28 +232,129 @@ def _compose_body(body: str, cfg: EmailConfig) -> str:
     return text
 
 
+# ---- attachments ----------------------------------------------------------
+MAX_FILE_BYTES = 25 * 1024 * 1024      # Gmail rejects >25 MB; keep one under it
+MAX_TOTAL_BYTES = 25 * 1024 * 1024
+
+
+def _human_size(n: int) -> str:
+    size = float(n)
+    for unit in ("B", "KB", "MB", "GB"):
+        if size < 1024 or unit == "GB":
+            return f"{size:.0f} {unit}" if unit == "B" else f"{size:.1f} {unit}"
+        size /= 1024.0
+    return f"{size:.1f} GB"
+
+
+def _resolve_attachments(items) -> tuple[list[str] | None, str | None]:
+    """Turn the model's `attachments` arg into concrete file paths.
+
+    Accepts a path string or a list of them. A **directory** attaches the regular
+    files inside it (non-recursive, dotfiles skipped) — so "attach the PDF in
+    ~/Desktop/cv" works even when the model passes the folder. Enforces the
+    25 MB per-file and total limits. Returns (paths, error_json).
+    """
+    if not items:
+        return [], None
+    if isinstance(items, str):
+        items = [items]
+    resolved: list[str] = []
+    total = 0
+    for raw in items:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        p = pathlib.Path(os.path.expanduser(raw.strip()))
+        if not p.exists():
+            return None, json.dumps({"error": f"attachment not found: {raw}"})
+        if p.is_dir():
+            files = sorted(f for f in p.iterdir()
+                           if f.is_file() and not f.name.startswith("."))
+            if not files:
+                return None, json.dumps({"error": f"no files to attach in directory: {raw}"})
+        else:
+            files = [p]
+        for f in files:
+            size = f.stat().st_size
+            if size > MAX_FILE_BYTES:
+                return None, json.dumps({
+                    "error": f"attachment too large: {f.name} ({size} bytes, max 25 MB)"})
+            total += size
+            if total > MAX_TOTAL_BYTES:
+                return None, json.dumps({"error": "attachments exceed the 25 MB total limit"})
+            resolved.append(str(f))
+    return resolved, None
+
+
+def _attach(msg: MIMEMultipart, path: str) -> None:
+    """Add one file to `msg` as a base64 attachment with a sensible MIME type."""
+    p = pathlib.Path(path)
+    ctype, encoding = mimetypes.guess_type(str(p))
+    if not ctype or encoding is not None:
+        ctype = "application/octet-stream"
+    maintype, _, subtype = ctype.partition("/")
+    part = MIMEBase(maintype, subtype or "octet-stream")
+    part.set_payload(p.read_bytes())
+    encoders.encode_base64(part)
+    if p.name.isascii():
+        part.add_header("Content-Disposition", "attachment", filename=p.name)
+    else:
+        part.add_header("Content-Disposition", "attachment",
+                        filename=("utf-8", "", p.name))
+    msg.attach(part)
+
+
+def _attachment_summary(paths: list[str]) -> str:
+    if not paths:
+        return ""
+    lines = [f"Attachments ({len(paths)}):"]
+    for path in paths:
+        try:
+            size = os.path.getsize(path)
+        except OSError:
+            size = 0
+        lines.append(f"  - {os.path.basename(path)} ({_human_size(size)})")
+    return "\n".join(lines) + "\n"
+
+
 def _approve_send(draft: dict) -> bool:
     """Ask the human before sending (approval card in the TUI, stdin elsewhere)."""
     from ..policy import approval
     try:
         return approval.ask("email_send", {
-            "to": draft["to"], "subject": draft["subject"], "body": draft["body"]})
+            "to": draft["to"], "subject": draft["subject"], "body": draft["body"],
+            "thread": "reply" if draft.get("in_reply_to") else "new thread",
+            "attachments": [os.path.basename(p) for p in draft.get("attachments") or []]})
     except Exception:  # noqa: BLE001 - never send if we could not confirm
         return False
 
 
 def email_draft(to: str = "", subject: str = "", body: str = "",
-                reply_to_uid: str = "", folder: str = "INBOX") -> str:
-    """Compose a draft (new mail, or a threaded reply if reply_to_uid is set).
+                attachments=None, reply_to_uid: str = "", new_thread: bool = False,
+                folder: str = "INBOX") -> str:
+    """Compose a draft (a threaded reply if reply_to_uid is set, else a new email).
 
     Does NOT send. Returns a preview the user reviews; call email_send(draft_id)
     only after they approve.
+
+    Safety: this **refuses to start a new thread implicitly**. A new email must
+    pass ``new_thread=True``; to answer an existing message use ``email_reply``
+    (or pass ``reply_to_uid``) so the reply lands in the same thread.
     """
     cfg, err = _config()
     if err:
         return err
     assert cfg is not None
+    if not reply_to_uid and not new_thread:
+        return json.dumps({
+            "error": "refusing to start a new email thread implicitly",
+            "hint": "to answer a message call email_reply(uid=...); to intentionally "
+                    "start a separate/new email, pass new_thread=true. Do not create "
+                    "a separate thread for a reply.",
+        })
     body = _compose_body(body, cfg)
+    files, aerr = _resolve_attachments(attachments)
+    if aerr:
+        return aerr
     in_reply_to = references = ""
     if reply_to_uid:
         try:
@@ -280,17 +387,41 @@ def email_draft(to: str = "", subject: str = "", body: str = "",
 
     did = f"d{next(_DRAFT_SEQ)}"
     _DRAFTS[did] = {"to": to, "subject": subject, "body": body,
+                    "attachments": files,
                     "in_reply_to": in_reply_to, "references": references}
-    kind = "reply" if in_reply_to else "new email"
+    if in_reply_to:
+        head = (f"Draft {did} ready — REPLY in the same thread — NOT sent yet.\n"
+                f"To: {to}\n"
+                f"Subject: {subject}\n"
+                f"Threads to: {in_reply_to}\n")
+    else:
+        head = (f"Draft {did} ready — ⚠ NEW THREAD (not a reply) — NOT sent yet.\n"
+                f"To: {to}\n"
+                f"Subject: {subject}\n")
     return (
-        f"Draft {did} ready ({kind}) — NOT sent yet.\n"
-        f"To: {to}\n"
-        f"Subject: {subject}\n"
-        + (f"Threads to: {in_reply_to}\n" if in_reply_to else "")
+        head
+        + _attachment_summary(files or [])
         + "----\n" + (body or "") + "\n----\n"
-        f"Show this to the user. If they approve, call email_send(\"{did}\"). "
-        f"If they want changes, compose a new draft. Never add your own signature."
+        f"Show this to the user. Only call email_send(\"{did}\") if they approve "
+        f"this exact draft. Never add your own signature."
     )
+
+
+def email_reply(uid: str, body: str = "", attachments=None,
+                folder: str = "INBOX") -> str:
+    """Reply to an existing message by UID — always in the SAME thread.
+
+    Fetches the original, then composes a draft with In-Reply-To/References and
+    a `Re:` subject so it lands in the same conversation. Never starts a new
+    thread. (Thin wrapper over the threaded path of `email_draft`.)
+    """
+    uid = (uid or "").strip()
+    if not uid:
+        return json.dumps({
+            "error": "email_reply needs the UID of the message to reply to",
+            "hint": "find it with email_list or email_search first"})
+    return email_draft(body=body, attachments=attachments,
+                       reply_to_uid=uid, folder=folder)
 
 
 def email_send(draft_id: str) -> str:
@@ -305,7 +436,18 @@ def email_send(draft_id: str) -> str:
         return json.dumps({"error": f"no draft {draft_id!r} — create one with email_draft"})
     if not _approve_send(draft):
         return "cancelled — the user did not approve sending; the draft is still here."
-    msg = MIMEText(draft["body"] or "", "plain", "utf-8")
+    body = draft["body"] or ""
+    files = draft.get("attachments") or []
+    if files:
+        msg = MIMEMultipart("mixed")
+        msg.attach(MIMEText(body, "plain", "utf-8"))
+        for path in files:
+            try:
+                _attach(msg, path)
+            except OSError as exc:
+                return json.dumps({"error": f"could not attach {path}: {exc}"})
+    else:
+        msg = MIMEText(body, "plain", "utf-8")
     msg["From"] = cfg.address
     msg["To"] = draft["to"]
     msg["Subject"] = draft["subject"]
@@ -324,7 +466,8 @@ def email_send(draft_id: str) -> str:
     except Exception as exc:  # noqa: BLE001
         return json.dumps({"error": f"SMTP: {exc}"})
     _DRAFTS.pop(key, None)
-    return f"sent to {draft['to']} — subject: {draft['subject']}"
+    tail = f" — with {len(files)} attachment(s)" if files else ""
+    return f"sent to {draft['to']} — subject: {draft['subject']}{tail}"
 
 
 def email_cancel(draft_id: str) -> str:
@@ -399,29 +542,53 @@ def register_email_tools(reg) -> None:
 
     reg.register(
         "email_draft",
-        "Compose an email draft (does NOT send). Use this instead of sending "
-        "directly: give the body (and `to` + `subject` for a new mail, or "
-        "`reply_to_uid` to reply to a message). It returns a preview to show the "
-        "user. The user's own signature is added automatically; never sign as "
-        "the assistant/Mahoraga and never add your own signature.",
+        "Compose a NEW email — a separate message in a NEW thread, NOT a reply. "
+        "Only use this when the user explicitly wants to start a new email; you "
+        "MUST pass new_thread=true to confirm. To answer an existing message, use "
+        "email_reply(uid=...) instead so it stays in the same thread — do NOT "
+        "start a new thread to reply. Attach files via `attachments` (a file or "
+        "directory path, or a list). Returns a preview; it does NOT send.",
         {"type": "object", "properties": {
-            "to": {"type": "string", "description": "recipient (optional when replying)"},
+            "to": {"type": "string", "description": "recipient email address"},
             "subject": {"type": "string"},
             "body": {"type": "string", "description": "message text, no signature"},
-            "reply_to_uid": {"type": "string",
-                             "description": "UID of a message to reply to (threaded)"},
+            "attachments": {
+                "type": "array", "items": {"type": "string"},
+                "description": "file or directory paths to attach (a directory "
+                               "attaches the files inside it)"},
+            "new_thread": {
+                "type": "boolean",
+                "description": "must be true to start a new email thread"},
             "folder": {"type": "string", "default": "INBOX"}},
-         "required": ["body"]},
+         "required": ["body", "to", "subject"]},
         email_draft)
 
     reg.register(
-        "email_send",
-        "Send a draft created by email_draft, AFTER the user has reviewed it and "
-        "approved. This opens a confirmation prompt; it only sends if approved. "
-        "Do NOT call it in the same step as email_draft — show the draft, wait "
-        "for the user to say send, then call this with the draft id.",
+        "email_reply",
+        "Reply to an existing email by UID, in the SAME thread (sets In-Reply-To/"
+        "References and a 'Re:' subject). Use this whenever the user asks to "
+        "reply / respond / answer a message — never start a new thread for a "
+        "reply. Get the UID from email_list or email_search. Attachments "
+        "optional. Returns a draft preview; it does NOT send.",
         {"type": "object", "properties": {
-            "draft_id": {"type": "string", "description": "id returned by email_draft, e.g. d1"}},
+            "uid": {"type": "string", "description": "UID of the message to reply to"},
+            "body": {"type": "string", "description": "reply text, no signature"},
+            "attachments": {
+                "type": "array", "items": {"type": "string"},
+                "description": "file or directory paths to attach"},
+            "folder": {"type": "string", "default": "INBOX"}},
+         "required": ["uid", "body"]},
+        email_reply)
+
+    reg.register(
+        "email_send",
+        "Send a draft created by email_draft or email_reply, AFTER the user has "
+        "reviewed it and approved. This opens a confirmation prompt; it only "
+        "sends if approved. Do NOT call it in the same step that creates the "
+        "draft — show the draft, wait for the user to say send, then call this "
+        "with the draft id.",
+        {"type": "object", "properties": {
+            "draft_id": {"type": "string", "description": "id returned by email_draft/email_reply, e.g. d1"}},
          "required": ["draft_id"]},
         email_send)
 

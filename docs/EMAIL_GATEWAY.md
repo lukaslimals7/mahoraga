@@ -94,13 +94,25 @@ four email tools wired to the **same credentials**, so you can just talk to it:
 | `email_list` | recent messages — sender, subject, date, read-state, UID |
 | `email_read` | one message's full body, by UID |
 | `email_search` | messages matching a keyword (IMAP `TEXT` search) |
-| `email_draft` | compose a draft (new mail, or a threaded reply) — **does not send** |
+| `email_reply` | reply to a message by UID — **always the same thread** (`In-Reply-To`/`References`, `Re:` subject) — does not send |
+| `email_draft` | compose a **new** email (separate thread); requires `new_thread=true`; optional file attachments — does not send |
 | `email_send` | send a draft by id — **after** the user approves (opens a confirm prompt) |
 | `email_cancel` | discard a draft |
 | `email_set_signature` | set/clear your signature (used when you tell Mahoraga to remember it) |
 
 Sending is deliberately two-step: the agent **drafts**, you **review** the
 preview in chat, then you approve and it sends. Nothing goes out unread.
+
+**Threading:** replying uses `email_reply`, which threads into the original
+message. `email_draft` refuses to start a new thread unless you explicitly pass
+`new_thread=true`, so a reply can never silently become a separate email. The
+draft preview and the approval card both say whether it's a **REPLY in the same
+thread** or a **NEW THREAD**.
+
+**Attachments:** just ask — *"attach the PDF resume in ~/Desktop/cv"*. The tool
+takes a file path or a folder (a folder attaches the files inside it), sends
+them as proper base64 MIME attachments, and lists them in the draft preview.
+25 MB per file / total limit (Gmail's cap).
 
 In the TUI you just ask, e.g.:
 
@@ -111,10 +123,14 @@ check my latest 2 emails
 read the email from Ada and summarise it
 ```
 ```
-send my brother a joke about computers
+reply to the one from Ada and say thanks
+```
+```
+send my brother a new email with a joke about computers
 ```
 (For sending, the agent drafts it, shows you the draft, and sends only after you
-approve.)
+approve. Replies go into the original thread; a *new* email is only started when
+you ask for one.)
 
 ### Signature — yours, never the agent's
 
