@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """End-to-end smoke test — proves the agent loop works with a mock LLM."""
 from __future__ import annotations
-import json, sys, os
+import json, sys, os, atexit, tempfile, shutil
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from mahoraga.core.context import Context
@@ -58,7 +58,9 @@ def main():
     ctx = Context(system_prompt="You are a test agent.")
     budget = Budget(max_turns=5)
     registry = Registry()
-    register_all(registry, "/tmp/mahoraga-smoke")
+    data_dir = tempfile.mkdtemp(prefix="maho-loop-")
+    atexit.register(shutil.rmtree, data_dir, ignore_errors=True)
+    register_all(registry, data_dir)
     llm = MockLLM()
 
     print("1. registry loaded:", len(registry.tools), "tools")

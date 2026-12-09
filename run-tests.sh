@@ -13,6 +13,15 @@ for a in "$@"; do
   esac
 done
 
+# Run every test inside a throwaway TMPDIR and delete it on exit. Tests call
+# tempfile.mkdtemp(), which honours TMPDIR, so nothing (configs, keys, memory
+# files) is left behind after a run. Hygiene: no stray artifacts in /tmp.
+TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/mahoraga-tests.XXXXXX")
+export TMPDIR="$TMPROOT"
+LOG="$TMPROOT/test.log"
+cleanup() { rm -rf "$TMPROOT" /tmp/mahoraga-smoke; }
+trap cleanup EXIT INT TERM
+
 fail=0
 count=0
 for t in tests/test_*.py; do
@@ -20,11 +29,11 @@ for t in tests/test_*.py; do
   [ -n "$filter" ] && case "$name" in *"$filter"*) ;; *) continue ;; esac
   count=$((count + 1))
   [ "$quiet" -eq 0 ] && printf '%-28s ' "$name"
-  if timeout 120 python3 "$t" >/tmp/mahoraga-test.log 2>&1; then
+  if timeout 120 python3 "$t" >"$LOG" 2>&1; then
     [ "$quiet" -eq 0 ] && echo PASS
   else
     echo "FAIL  $name"
-    tail -15 /tmp/mahoraga-test.log
+    tail -15 "$LOG"
     fail=1
   fi
 done
