@@ -156,6 +156,9 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
   lines, and **refuses to send** a body that is only agent chatter (tool names,
   draft ids, UIDs). Deterministic, so a 1B local model gets the same guarantee as
   a frontier one.
+- **Latest mail on any model** — a mail question makes the runtime fetch the inbox
+  itself and inject a fresh snapshot, so a small local model that ignores tool
+  calls still sees the newest messages instead of guessing.
 - Full guide → [docs/EMAIL_GATEWAY.md](docs/EMAIL_GATEWAY.md).
 
 ---

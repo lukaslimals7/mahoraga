@@ -5,7 +5,7 @@ and an `active` one — switchable at runtime, Hermes-style. API keys are read
 from the environment on every request; never stored in config.
 """
 from __future__ import annotations
-import json, os, pathlib
+import json, os, pathlib, time
 
 from .context import Context
 from .budget import Budget
@@ -58,6 +58,14 @@ MEMORY_DISCIPLINE = (
     "you already know without asking again. If he corrects a fact, `forget` the old "
     "one and `remember` the new one. Keep each fact one self-contained sentence. "
     "Never store passwords, API keys, or other secrets in memory."
+)
+
+EMAIL_DISCIPLINE = (
+    "EMAIL: for any request about mail, call `email_list` (fresh) or "
+    "`email_pending` instead of answering from memory. Never claim you cannot see "
+    "mail without calling a tool first, and never invent messages. Replies go in "
+    "the SAME thread via `email_reply` — never start a new email to reply. A new "
+    "message is drafted, shown as NOT sent, and only sent after the user approves."
 )
 
 DEFAULT_PROVIDERS = {
@@ -118,6 +126,7 @@ class Mahoraga:
                 self.ctx.add_assistant(content)
         self.turn_count = 0
         self.tools_enabled = True
+        self._email_context_active = False   # last turn was about mail / used email tools
 
     # ---- config ----
 
@@ -605,18 +614,63 @@ class Mahoraga:
         except Exception:
             pass
 
+    def _email_snapshot(self, text: str) -> str:
+        """A fresh inbox snapshot for a mail question, or "".
+
+        Local models often ignore tool instructions, so fetching the inbox here and
+        injecting it for this turn makes "show my latest mail" reliable on any
+        model. Only runs when email is enabled and the message is about mail.
+        """
+        if not self.cfg.get("email_prefetch", True) or not self.tools_enabled:
+            return ""
+        from .mail_intent import is_followup, wants_mail
+        mail_ask = wants_mail(text)
+        followup = self._email_context_active and is_followup(text)
+        if not (mail_ask or followup):
+            self._email_context_active = False
+            return ""
+        try:
+            from ..gateway import email_state
+            if not email_state.is_enabled():
+                return ""
+            from ..gateway import email_tools
+            n = int(self.cfg.get("email_prefetch_count", 8) or 8)
+            listing = email_tools.email_list(count=n)
+            pending = email_tools.email_pending()
+        except Exception:
+            return ""
+        return (
+            f"FRESH EMAIL SNAPSHOT — fetched {time.strftime('%H:%M')} "
+            f"(newest first; these UIDs are real).\n{listing}\n\n{pending}\n\n"
+            "Answer from this snapshot. Do NOT say you cannot access mail, and do "
+            "not invent messages. To reply, call email_reply with the message's UID "
+            "— never start a new thread for a reply."
+        )
+
     def send(self, text: str, on_thinking=None, on_tool=None,
              on_delta=None, on_reason=None, on_result=None, on_usage=None) -> str:
         self.turn_count += 1
         budget = Budget(max_turns=self.cfg.get("max_turns", 20),
                         max_tokens=self.cfg.get("budget_tokens", 32_000))
         reasoning = bool(self.cfg.get("reasoning", True))
+        snapshot = self._email_snapshot(text)
+        used_email = {"v": False}
+
+        def _on_tool(name, args):
+            if str(name).startswith("email_"):
+                used_email["v"] = True
+            if on_tool:
+                on_tool(name, args)
+
         answer = run_turn(text, self.ctx, self.provider, self.registry, budget,
                           yolo=self.yolo, on_thinking=on_thinking,
-                          on_tool=on_tool, on_delta=on_delta,
+                          on_tool=_on_tool, on_delta=on_delta,
                           on_reason=on_reason if reasoning else None,
                           tools_on=self.tools_enabled, on_result=on_result,
-                          reasoning=reasoning, on_usage=on_usage)
+                          reasoning=reasoning, on_usage=on_usage,
+                          extra_system=snapshot)
+        if snapshot or used_email["v"]:
+            self._email_context_active = True
         mem.save_message("user", text)
         mem.save_message("assistant", answer)
         # Re-read memory/skills so anything `remember`ed this turn is in the
@@ -638,6 +692,12 @@ class Mahoraga:
         """
         system = self.cfg.get("system", DEFAULT_SYSTEM)
         system += "\n\n" + MEMORY_DISCIPLINE
+        try:
+            from ..gateway import email_state
+            if email_state.is_enabled():
+                system += "\n\n" + EMAIL_DISCIPLINE
+        except Exception:
+            pass
         mem_block = self.memory.inject(self.cfg.get("memory_budget", 2000))
         if mem_block:
             system += "\n\n" + mem_block

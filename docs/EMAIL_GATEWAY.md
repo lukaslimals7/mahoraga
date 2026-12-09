@@ -107,6 +107,13 @@ The gateway *drafts* replies in the background and never sends them on its own.
 The agent has email tools wired to the **same credentials**, so you can review,
 approve, and send:
 
+**Any model, no tool-call luck.** When your message is about mail ("check my
+latest mail", "any new mail?"), the runtime fetches `email_list` + `email_pending`
+itself and adds a fresh snapshot to that turn — so a small local model that
+doesn't emit tool calls still sees the real newest messages instead of inventing
+them. Disable with `"email_prefetch": false` in `config.json`; set
+`"email_prefetch_count"` (default 8) to change how many it shows.
+
 | Tool | What it does |
 |---|---|
 | `email_list` | recent messages — sender, subject, date, read-state, UID |
