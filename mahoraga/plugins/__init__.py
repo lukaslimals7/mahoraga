@@ -445,3 +445,12 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None):
             "url": {"type": "string"},
             "max_chars": {"type": "integer", "default": 8000}},
          "required": ["url"]}, web_extract)
+
+    # ---- email (IMAP read + SMTP send, same creds as the gateway) ----
+    # Imported here (not at module top) to keep the gateway package optional
+    # and avoid an import cycle through core.
+    try:
+        from ..gateway.email_tools import register_email_tools
+        register_email_tools(reg)
+    except Exception:
+        pass

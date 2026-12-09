@@ -55,10 +55,11 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 - **Append-only audit log** (`~/.mahoraga/audit.jsonl`) — every call, allowed or denied, with args and outcome.
 - **`--yolo`** skips ASK prompts. It does **not** skip BLOCK: disk-destruction commands are still refused.
 
-### Tools (20 built in)
+### Tools (24 built in)
 - Shell: `shell`, `bash`, `run_command` (persistent session — `cd` sticks), `process_manage` (background jobs)
 - Files: `read_file`, `write_file`, `edit_file`, `list_dir`, `search_files`
 - Web: `http_get`, `web_search`, `web_extract`
+- Email: `email_list`, `email_read`, `email_search`, `email_draft`, `email_send`, `email_cancel`, `email_set_signature` (IMAP/SMTP, same creds as the gateway)
 - Memory: `remember`, `recall`, `memory_read`, `session_search`
 - Skills: `list_skills`, `load_skill`
 - Notes: `get_notes`, `set_notes`
@@ -101,6 +102,25 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 ### Extensibility
 - Register a tool from a plain function — the JSON schema is derived from the signature.
 - Three ways in: inline, inside `plugins/__init__.py`, or your own module layered on top.
+
+### Email gateway
+- **Answer your inbox as Mahoraga** — run one command, hand it a Gmail address and
+  an App Password, and every new human email gets answered and replied to, in-thread.
+- **Two-line setup** — put `GMAIL_ADDRESS` + `GMAIL_APP_PASSWORD` in
+  `~/.mahoraga/.env`, or just run `python -m mahoraga.gateway` and it prompts
+  (hidden input), verifies the connection, and offers to save.
+- **Stdlib only** — `imaplib` + `smtplib` + `email`. No OAuth dance, no extra deps.
+- **Refuses to spam** — newsletters, `noreply@`, bounce notices and bulk mail
+  (`List-Unsubscribe`, `Precedence: bulk`) are ignored; only real humans get replies.
+- **Correct threading** — replies carry `In-Reply-To` / `References`, so they land
+  in the same thread in Gmail, not as new messages.
+- **Ask the agent to check / reply / send mail** — `email_list`, `email_read`,
+  `email_search`, `email_draft`, `email_send` tools use the same credentials.
+  Sending is **draft-first**: the agent composes, you review, you approve, it
+  sends. Your own signature is appended (`python -m mahoraga.gateway signature`);
+  a stray "— Mahoraga" sign-off is stripped. Gated by a security switch: the
+  tools only work while you've started the gateway.
+- Full guide → [docs/EMAIL_GATEWAY.md](docs/EMAIL_GATEWAY.md).
 
 ---
 
@@ -211,6 +231,11 @@ mahoraga/
 │   └── store.py          ← memory.md + user.md, prompt injection, import/export
 ├── skills/
 │   └── manager.py        ← SKILL.md discovery, frontmatter, install/remove
+├── gateway/
+│   ├── email_gateway.py  ← IMAP poll + SMTP reply (stdlib only)
+│   ├── email_tools.py    ← agent tools: email_list/read/search/send/reply
+│   ├── email_state.py    ← security gate (enabled only while gateway runs)
+│   └── __main__.py       ← `python -m mahoraga.gateway` (setup + run + status)
 └── agent/
     ├── cli.py           ← the TUI (ANSI, stdlib only)
     ├── lineedit.py      ← raw-mode line editor

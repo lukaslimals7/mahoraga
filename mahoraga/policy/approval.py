@@ -56,7 +56,9 @@ def ask(tool_name: str, args: dict, yolo: bool = False) -> bool:
             permissions.add_allow(re.escape(cmd))
         return True
     if choice == SESSION:
-        return permissions.allow_session(cmd) if cmd else False
+        # shell commands can be remembered for the session; other tools (email
+        # send, etc.) are one-shot, so a yes just allows this call.
+        return permissions.allow_session(cmd) if cmd else True
     return False
 
 

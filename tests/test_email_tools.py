@@ -1,0 +1,203 @@
+"""Email tools: registration, gate, parsing, and the draft -> approve -> send flow.
+
+Offline — IMAP/SMTP and the approval prompt are monkeypatched.
+
+Run: python3 tests/test_email_tools.py
+"""
+import os
+import sys
+import types
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+from mahoraga.tools.registry import Registry
+from mahoraga.gateway import email_tools as et
+from mahoraga.gateway.email_gateway import EmailConfig
+
+fails = []
+
+
+def check(label, got, want):
+    ok = got == want
+    print(("PASS" if ok else "FAIL"), "-", label,
+          "" if ok else f"(got {got!r}, want {want!r})")
+    if not ok:
+        fails.append(label)
+
+
+def contains(label, needle, haystack):
+    ok = needle in haystack
+    print(("PASS" if ok else "FAIL"), "-", label, "" if ok else f"({needle!r} missing)")
+    if not ok:
+        fails.append(label)
+
+
+# ---- 1. registration ------------------------------------------------------
+reg = Registry()
+et.register_email_tools(reg)
+names = {t["function"]["name"] for t in reg.schemas()}
+for expected in ("email_list", "email_read", "email_search",
+                 "email_draft", "email_send", "email_cancel", "email_set_signature"):
+    check(f"registered {expected}", expected in names, True)
+check("no direct email_reply", "email_reply" in names, False)
+
+
+# ---- 2. sign-off stripping ------------------------------------------------
+check("strips '— Mahoraga'", et._strip_self_signoff("Hi\n\nThanks!\n\n— Mahoraga"),
+      "Hi\n\nThanks!")
+check("strips 'Best,\\nMahoraga'", et._strip_self_signoff("Hi\n\nBest,\nMahoraga"),
+      "Hi")
+check("keeps real content",
+      et._strip_self_signoff("Mahoraga means wheel in Sanskrit"),
+      "Mahoraga means wheel in Sanskrit")
+
+
+# ---- 3. fakes -------------------------------------------------------------
+class FakeIMAP:
+    def __init__(self, msgs):
+        self.msgs = msgs
+
+    def uid(self, cmd, *args):
+        if cmd == "search":
+            crit = args[0] if args else "ALL"
+            if crit == "UNSEEN":
+                return ("OK", [b""])
+            return ("OK", [b" ".join(k.encode() for k in self.msgs)])
+        if cmd == "fetch":
+            uid = args[0]
+            uid = uid.decode() if isinstance(uid, bytes) else str(uid)
+            return ("OK", [(b"1 (RFC822)", self.msgs.get(uid, b"")), b" FLAGS ()"])
+        return ("OK", [b""])
+
+    def logout(self):
+        pass
+
+
+class FakeSMTP:
+    sent = []
+
+    def __init__(self, host, port, timeout=30):
+        pass
+
+    def starttls(self, context=None):
+        pass
+
+    def login(self, *a):
+        pass
+
+    def send_message(self, msg):
+        FakeSMTP.sent.append(msg)
+
+    def quit(self):
+        pass
+
+
+HDRS = {
+    "101": (b"From: Ada <ada@math.org>\r\nSubject: Hello there\r\n"
+            b"Date: Mon, 01 Dec 2026 10:00:00 +0000\r\nMessage-ID: <orig-101@math.org>\r\n"
+            b"References: <root@x>\r\n\r\nBody of 101\r\n"),
+    "102": (b"From: Bob <bob@mail.com>\r\nSubject: Second note\r\n"
+            b"Date: Tue, 02 Dec 2026 11:00:00 +0000\r\nMessage-ID: <orig-102@mail.com>\r\n"
+            b"\r\nBody of 102\r\n"),
+}
+
+CFG = EmailConfig(address="bot@example.com", password="x",
+                  imap_host="imap.example.com", smtp_host="smtp.example.com")
+
+_real_cfg, _real_open, _real_smtp, _real_approve = (
+    et._config, et._open_imap, et.smtplib, et._approve_send)
+
+et._config = lambda: (CFG, None)
+et._open_imap = lambda cfg, folder="INBOX": FakeIMAP(HDRS)
+et.smtplib = types.SimpleNamespace(SMTP=FakeSMTP)
+os.environ["EMAIL_SIGNATURE"] = "— Alice"
+
+
+# ---- 4. list / search -----------------------------------------------------
+out = et.email_list(count=2)
+contains("list header", "2 message(s)", out)
+check("list newest first", out.index("102") < out.index("101"), True)
+contains("search reports", "2 match(es)", et.email_search("note", count=2))
+
+
+# ---- 5. draft a reply (no send), then approve+send ------------------------
+et._approve_send = lambda draft: True
+before = len(FakeSMTP.sent)
+draft_out = et.email_draft(reply_to_uid="101", body="Thanks Ada!\n\n— Mahoraga")
+check("draft did not send", len(FakeSMTP.sent), before)
+contains("draft marked NOT sent", "NOT sent yet", draft_out)
+contains("draft shows user signature", "— Alice", draft_out)
+body_block = draft_out.split("----\n", 1)[1].split("\n----", 1)[0]
+check("draft stripped agent name", "Mahoraga" in body_block, False)
+contains("draft threads note", "<orig-101@math.org>", draft_out)
+did = draft_out.split()[1]  # "Draft d1 ready" -> "d1"
+
+sent_res = et.email_send(did)
+check("send returned ok", sent_res.startswith("sent to ada@math.org"), True)
+msg = FakeSMTP.sent[-1]
+check("reply To", msg["To"], "ada@math.org")
+check("reply Subject", msg["Subject"], "Re: Hello there")
+check("reply In-Reply-To", msg["In-Reply-To"], "<orig-101@math.org>")
+check("reply References", msg["References"], "<root@x> <orig-101@math.org>")
+body_txt = msg.get_payload(decode=True).decode()
+contains("sent body has user signature", "— Alice", body_txt)
+check("sent body has NO agent name", "Mahoraga" in body_txt, False)
+check("draft consumed", et.email_send(did).startswith('{"error"'), True)
+
+
+# ---- 6. new email; denial keeps the draft; approve later ------------------
+draft_out2 = et.email_draft(to="bob@mail.com", subject="Joke", body="Knock knock")
+did2 = draft_out2.split()[1]
+et._approve_send = lambda draft: False       # user declines
+n_before = len(FakeSMTP.sent)
+deny_res = et.email_send(did2)
+check("denied -> not sent", len(FakeSMTP.sent), n_before)
+contains("denied -> cancelled", "cancelled", deny_res)
+et._approve_send = lambda draft: True        # user approves later
+check("send after approve", et.email_send(did2).startswith("sent to bob@mail.com"), True)
+
+check("draft rejects bad recipient",
+      et.email_draft(to="nope", subject="x", body="y").startswith('{"error"'), True)
+check("cancel discards", et.email_cancel("does-not-exist").startswith("no draft"), True)
+
+
+# ---- 6b. signature set/clear "remember my signature" ---------------------
+import tempfile as _tf
+os.environ["MAHORAGA_HOME"] = _tf.mkdtemp()
+os.environ.pop("EMAIL_SIGNATURE", None)     # so the file wins
+sig_msg = et.email_set_signature("Alice Example\nOpen to security work")
+check("sig saved", "saved" in sig_msg, True)
+_sig_path = os.path.join(os.environ["MAHORAGA_HOME"], "signature.txt")
+check("sig file exists", os.path.isfile(_sig_path), True)
+check("sig file 0600", oct(os.stat(_sig_path).st_mode & 0o777), "0o600")
+_SC = EmailConfig(address="bot@example.com", password="x", imap_host="imap.example.com")
+contains("sig applied to compose", "Open to security work", et._compose_body("Hi", _SC))
+et.email_set_signature("")
+check("sig cleared", os.path.exists(_sig_path), False)
+
+
+# ---- 7. security gate -----------------------------------------------------
+import tempfile
+os.environ["MAHORAGA_HOME"] = tempfile.mkdtemp()
+from mahoraga.gateway import email_state
+et._config = _real_cfg            # real gate path
+os.environ["GMAIL_ADDRESS"] = "x@gmail.com"
+os.environ["GMAIL_APP_PASSWORD"] = "abcdefghijklmnop"
+email_state.disable()
+check("gate refuses when disabled", et._gate() is not None, True)
+email_state.enable(os.getpid())
+check("gate opens when enabled", et._gate() is None, True)
+email_state.disable()
+
+
+# restore seams
+et._config, et._open_imap, et.smtplib, et._approve_send = (
+    _real_cfg, _real_open, _real_smtp, _real_approve)
+for _k in ("EMAIL_SIGNATURE", "GMAIL_ADDRESS", "GMAIL_APP_PASSWORD", "MAHORAGA_HOME"):
+    os.environ.pop(_k, None)
+
+
+print()
+if fails:
+    print(f"{len(fails)} FAILED: {fails}")
+    sys.exit(1)
+print("all email tool checks passed")

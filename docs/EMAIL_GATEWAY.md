@@ -1,0 +1,265 @@
+# Email gateway
+
+Run Mahoraga as an email responder: it watches a Gmail inbox over IMAP and
+answers each new human email over SMTP, in the same thread. Standard library
+only — no OAuth, no extra packages.
+
+---
+
+## For the user: how to use it
+
+### 1. Get a Gmail App Password
+
+A normal Google password will **not** work with IMAP/SMTP. You need an
+App Password:
+
+1. Turn on 2-Step Verification: <https://myaccount.google.com/security>
+2. Create an App Password: <https://myaccount.google.com/apppasswords>
+   (pick "Mail" / "Other", name it `mahoraga`, copy the 16 characters)
+
+> **Spaces are fine.** Gmail shows the password as four groups —
+> `abcd efgh ijkl mnop` — and the gateway strips the spaces for you. Pasting it
+> either way works. If you still get `[AUTHENTICATIONFAILED]`, the password was
+> copied wrong or revoked: generate a fresh one.
+
+### 2. Point it at your inbox — pick one
+
+**Option A — let it prompt you (easiest).** Nothing to configure. Just run:
+
+```bash
+python -m mahoraga.gateway
+```
+
+It asks for your address and App Password (hidden input), tests the connection,
+and offers to save them to `~/.mahoraga/.env`. Accept, and every future run
+starts with no input.
+
+**Option B — put them in `~/.mahoraga/.env` yourself:**
+
+```bash
+# ~/.mahoraga/.env   (permissions 600)
+GMAIL_ADDRESS=you@gmail.com
+GMAIL_APP_PASSWORD=xxxxxxxxxxxxxxxx
+```
+
+Then:
+
+```bash
+python -m mahoraga.gateway
+```
+
+Both the `GMAIL_*` names and the generic `EMAIL_ADDRESS` / `EMAIL_PASSWORD`
+names work, so it slots into an existing setup without renaming anything.
+
+### 3. That's it
+
+Leave it running (`Ctrl+C` stops it). New email will be answered by whatever
+model Mahoraga is configured to use. Optional knobs:
+
+| Env var | Default | Meaning |
+|---|---|---|
+| `EMAIL_IMAP_HOST` / `EMAIL_IMAP_PORT` | `imap.gmail.com` / `993` | receive server |
+| `EMAIL_SMTP_HOST` / `EMAIL_SMTP_PORT` | `smtp.gmail.com` / `587` | send server |
+| `EMAIL_POLL_INTERVAL` | `15` | seconds between inbox checks |
+| `EMAIL_ALLOWED_USERS` | *(empty = anyone)* | comma list; only these senders get replies |
+
+### Commands
+
+```bash
+python -m mahoraga.gateway          # run (prompts for creds if missing) — enables tools
+python -m mahoraga.gateway setup    # collect + save creds, then exit
+python -m mahoraga.gateway check    # verify IMAP/SMTP login, then exit
+python -m mahoraga.gateway status   # is email enabled for the agent right now?
+python -m mahoraga.gateway disable  # clear a stuck enabled marker
+```
+
+### What it will and won't answer
+
+- **Answers:** mail from real people (you, or anyone in `EMAIL_ALLOWED_USERS`
+  if that's set).
+- **Ignores:** newsletters, `noreply@` / `bounce` / `mailer-daemon` addresses,
+  and anything carrying `List-Unsubscribe`, `List-Id`, or `Precedence: bulk`.
+  This keeps it from replying to marketing mail or auto-responders.
+- **Never answers itself** — mail from the account's own address is skipped.
+
+---
+
+## Asking the agent about your mail (tools)
+
+The gateway *auto-replies* in the background. Separately, the agent itself has
+four email tools wired to the **same credentials**, so you can just talk to it:
+
+| Tool | What it does |
+|---|---|
+| `email_list` | recent messages — sender, subject, date, read-state, UID |
+| `email_read` | one message's full body, by UID |
+| `email_search` | messages matching a keyword (IMAP `TEXT` search) |
+| `email_draft` | compose a draft (new mail, or a threaded reply) — **does not send** |
+| `email_send` | send a draft by id — **after** the user approves (opens a confirm prompt) |
+| `email_cancel` | discard a draft |
+| `email_set_signature` | set/clear your signature (used when you tell Mahoraga to remember it) |
+
+Sending is deliberately two-step: the agent **drafts**, you **review** the
+preview in chat, then you approve and it sends. Nothing goes out unread.
+
+In the TUI you just ask, e.g.:
+
+```
+check my latest 2 emails
+```
+```
+read the email from Ada and summarise it
+```
+```
+send my brother a joke about computers
+```
+(For sending, the agent drafts it, shows you the draft, and sends only after you
+approve.)
+
+### Signature — yours, never the agent's
+
+Outgoing mail never carries an "— Mahoraga" sign-off. Set your own signature in
+whichever way suits you — all three write the same `~/.mahoraga/signature.txt`:
+
+**1. Just tell Mahoraga** (easiest — no files, no commands):
+```
+remember my email signature is: Your Name, Your Role, https://your-site.example
+```
+It calls the `email_set_signature` tool, saves it, and every future draft is
+signed that way. Say "clear my signature" to remove it.
+
+**2. From the terminal:**
+```
+python -m mahoraga.gateway signature "Your Name\nhttps://your-site.example"
+python -m mahoraga.gateway signature     # show the current one
+```
+
+**3. Edit the file directly:** `~/.mahoraga/signature.txt` (plain text). The
+`EMAIL_SIGNATURE` env var also works and takes precedence.
+
+If you set none, mail goes out with **no** signature — and any stray "Mahoraga"
+sign-off the model tries to add is stripped automatically.
+
+They live in `mahoraga/gateway/email_tools.py` and are registered from
+`plugins.register_all()`, so every Mahoraga build has them.
+
+---
+
+## Security model — the gateway is the switch
+
+The agent's email tools are **disabled by default**. They only work while you
+have manually started the gateway:
+
+```
+python -m mahoraga.gateway        # running gateway => tools enabled
+```
+
+How it works:
+
+- On start, the gateway writes `~/.mahoraga/email.enabled` containing **its PID**.
+- Every email tool checks that marker; if it's missing, or the PID isn't alive,
+  the tool refuses with a message telling you to start the gateway.
+- On `Ctrl+C` / exit the gateway removes the marker, so the tools go dark again.
+- A stale marker (gateway crashed, PID gone) is detected and cleaned up — the
+  tools stay disabled.
+
+So an agent session on its own — no gateway running — cannot read, send, or
+reply to mail, even with credentials saved. The act of starting the gateway is
+the user's explicit grant of that capability.
+
+Inspect or reset it:
+
+```
+python -m mahoraga.gateway status     # enabled / disabled, and the pid
+python -m mahoraga.gateway disable    # clear a stuck marker
+```
+
+---
+
+## How it was built
+
+The whole thing is one module: `mahoraga/gateway/email_gateway.py`, plus a CLI
+in `mahoraga/gateway/__main__.py`. It deliberately mirrors Mahoraga's ethos:
+stdlib, readable, auditable.
+
+### Data flow
+
+```
+ IMAP inbox                                    Mahoraga agent
+     │                                              │
+     │  1. UID SEARCH UNSEEN                        │
+     ▼                                              │
+ fetch_new() ──► _parse(raw)                        │
+     │             ├─ _decode_mime_header           │
+     │             ├─ _extract_body  (text/plain)   │
+     │             ├─ _is_automated   (drop)        │
+     │             └─ _sender_allowed (allowlist)   │
+     │                                              │
+     └────────► InboundEmail ──► agent.send(prompt) ┘
+                                        │
+                                        ▼
+                              send_reply() ──► SMTP (In-Reply-To/References)
+```
+
+### Key pieces
+
+- **`EmailConfig`** — everything with a working default except address and
+  password. `from_env()` reads `GMAIL_*` or `EMAIL_*`. `validate()` is the only
+  hard requirement.
+
+- **`EmailGateway._imap()` / `._smtp()`** — thin stdlib connection factories
+  (`imaplib.IMAP4_SSL`, `smtplib.SMTP` + STARTTLS). Easy to fake in tests.
+
+- **`_decode_mime_header()`** — decodes RFC 2047 headers (`=?utf-8?b?...?=`).
+  This exists as a *distinct* name on purpose: an earlier version redefined
+  `decode_header` and accidentally called itself, hanging forever. It now calls
+  the stdlib under the alias `_std_decode_header`. Guarded by
+  `tests/test_email_gateway.py`.
+
+- **`_extract_body()`** — prefers the `text/plain` part of a multipart message,
+  falling back to stripped HTML. `<script>`/`<style>` are removed before tags.
+
+- **`_parse()`** — the gate. Prefers `X-Google-Original-From` (Gmail rewrites
+  `From:` to the authenticated account but preserves the real sender there),
+  drops self-sent, drops automated/bulk, enforces the allowlist.
+
+- **`fetch_new()`** — one IMAP session: `UID SEARCH UNSEEN`, fetch each full
+  message, remember every UID so it's never processed twice.
+
+- **`send_reply()`** — builds a `MIMEMultipart`, sets `In-Reply-To` and a
+  growing `References` chain from the thread map, sends over SMTP. Returns the
+  new `Message-ID`.
+
+- **`run()`** — the loop. `baseline()` records already-SEEN mail (so old read
+  messages aren't re-answered), then polls `UNSEEN` every `poll_interval`, and
+  answers each new arrival. `max_cycles` exists purely so tests can bound it.
+
+### Setup flow (`__main__.py`)
+
+1. `_load_env_files(~/.mahoraga)` — pulls `.env` into the environment **before**
+   reading config (a credential saved last run is picked up automatically).
+2. `EmailConfig.from_env()` — if address + password are present, go.
+3. Otherwise `_prompt_credentials()` — hidden `getpass` input, then a real
+   `probe()` (IMAP login + SMTP login) **before** saving, so a typo never lands
+   on disk. On success it offers to write to `~/.mahoraga/.env` via
+   `core.keys.write_env_var` (atomic, mode 600).
+4. `Mahoraga()` boots the agent, `probe()` re-checks, `run()` starts polling.
+
+### Design choices
+
+- **Poll, don't push.** IMAP IDLE exists but adds complexity and connection
+  fragility; a 15s `UNSEEN` poll is simple, robust, and cheap.
+- **Filters belong at the parse gate, not after the model answers.** A wrong
+  reply to a `noreply@` address is worse than a delayed one, so automation
+  detection runs before the agent is ever invoked.
+- **Secrets stay in `.env`, mode 600.** Same rule as API keys
+  (`core/keys.py`): value never in `config.json`, never in a log line.
+
+---
+
+## Testing
+
+`tests/test_email_gateway.py` (stdlib, no network) guards the parsing, filters,
+threading, allowlist, the save→reload roundtrip, and the "answer the first
+arrival" loop behaviour. The recursion bug that originally hung the gateway is
+pinned here. Run it with `./run-tests.sh` like everything else.
