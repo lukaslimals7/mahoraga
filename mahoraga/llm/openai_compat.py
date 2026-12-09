@@ -65,6 +65,88 @@ def _sanitize_schema(obj):
     return obj
 
 
+def _positive_int(value):
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
+def _find_context(data, model: str):
+    """Context length for `model` from a /models payload (OpenRouter & gateways).
+
+    OpenRouter returns `context_length` per model; some gateways nest it under
+    `top_provider` or `meta`. Returns None when nothing matches or the field is
+    absent (NVIDIA/DeepSeek /models carry no context info)."""
+    items = None
+    if isinstance(data, dict):
+        for key in ("data", "models"):
+            if isinstance(data.get(key), list):
+                items = data[key]
+                break
+    elif isinstance(data, list):
+        items = data
+    if not items:
+        return None
+    want = (model or "").lower()
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        ident = it.get("id") or it.get("name") or it.get("model") or ""
+        if not ident:
+            continue
+        ident = str(ident).lower()
+        if want and ident != want and want not in ident:
+            continue
+        for direct in ("context_length", "context_window", "max_context_length"):
+            n = _positive_int(it.get(direct))
+            if n:
+                return n
+        tp = it.get("top_provider") or {}
+        if isinstance(tp, dict):
+            n = _positive_int(tp.get("context_length"))
+            if n:
+                return n
+        meta = it.get("meta") or {}
+        if isinstance(meta, dict):
+            n = _positive_int(meta.get("n_ctx_train") or meta.get("n_ctx"))
+            if n:
+                return n
+    return None
+
+
+def _ctx_from_props(data):
+    """llama.cpp `/props`: n_ctx (loaded) or default_generation_settings.n_ctx."""
+    if not isinstance(data, dict):
+        return None
+    cands = [data.get("n_ctx")]
+    dgs = data.get("default_generation_settings")
+    if isinstance(dgs, dict):
+        cands.append(dgs.get("n_ctx"))
+        cands.append(dgs.get("n_ctx_train"))
+    for c in cands:
+        n = _positive_int(c)
+        if n:
+            return n
+    return None
+
+
+def _ctx_from_ollama(data):
+    """Ollama `/api/show`: model_info['<arch>.context_length']."""
+    if not isinstance(data, dict):
+        return None
+    info = data.get("model_info")
+    if isinstance(info, dict):
+        for k, v in info.items():
+            if str(k).endswith("context_length"):
+                n = _positive_int(v)
+                if n:
+                    return n
+    return None
+
+
+
 class OpenAICompat(LLMProvider):
     name = "openai_compat"
 
@@ -124,6 +206,57 @@ class OpenAICompat(LLMProvider):
         b = self.base_url.rstrip("/")
         alt = b[:-3].rstrip("/") if b.endswith("/v1") else b + "/v1"
         return [b] + ([alt] if alt and alt != b else [])
+
+    def _roots(self) -> list[str]:
+        """Host roots (without the /v1 suffix) — where /props and /api/show live."""
+        b = self.base_url.rstrip("/")
+        root = b[:-3].rstrip("/") if b.endswith("/v1") else b
+        return [root] + ([b] if b != root else [])
+
+    def _post_json(self, url: str, body: dict, timeout: float = 6.0):
+        data = json.dumps(body).encode()
+        req = urllib.request.Request(url, data=data, headers=self._headers(),
+                                     method="POST")
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read())
+
+    def context_length(self, model: str = "") -> int | None:
+        """Best-effort real context window for `model`, from the server itself.
+
+        Sources, in order: an OpenAI `/models` entry carrying `context_length`
+        (OpenRouter & some gateways); llama.cpp `/props` (n_ctx); Ollama
+        `/api/show` (model_info.*.context_length). Returns None when the endpoint
+        doesn't expose it — callers then fall back to config. Short timeouts and
+        every failure swallowed: this is display metadata, never load-bearing.
+        """
+        model = (model or self.model or "").strip()
+        # 1) /models with context metadata (OpenRouter etc.)
+        for base in self._bases():
+            try:
+                n = _find_context(self._get_json(f"{base}/models", timeout=6), model)
+            except Exception:
+                n = None
+            if n:
+                return n
+            break
+        # 2) llama.cpp /props
+        for root in self._roots():
+            try:
+                n = _ctx_from_props(self._get_json(f"{root}/props", timeout=6))
+            except Exception:
+                n = None
+            if n:
+                return n
+        # 3) Ollama /api/show
+        for root in self._roots():
+            try:
+                n = _ctx_from_ollama(self._post_json(f"{root}/api/show",
+                                                     {"name": model}, timeout=6))
+            except Exception:
+                n = None
+            if n:
+                return n
+        return None
 
     def _request(self, path: str, body: dict | None = None,
                  timeout: float | None = None, base: str | None = None):

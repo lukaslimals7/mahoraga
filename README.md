@@ -26,6 +26,7 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 - **Streaming output** — thinking and answer both stream token by token, and you can tell them apart (dim italic vs plain).
 - **Tool cards** — every call renders as a block: the command, its output, and how long it took. Long output is truncated with a marker; `Ctrl+O` expands it.
 - **Queue messages while it works** — the prompt never locks. Type while the model is replying and your message is queued (`↳ queued #1`), runs next, in order. The status bar shows `+N queued`.
+- **Live status bar · dynamic context** — token rate, elapsed time, and `ctx:<used>/<max>`, where `<max>` is the **active model's** real context window, not one global number. It's detected from the endpoint (OpenRouter `context_length`, llama.cpp `/props`, Ollama `/api/show`) and re-checked on every provider/model switch; pin it per model in config when a provider doesn't expose it.
 - **Markdown that respects a terminal** — headings cleaned, tables rendered as real box-drawing tables instead of raw pipes.
 - **Scrollback** — `PgUp`/`PgDn` through history. The view holds its place when new text arrives and
   survives a resize; reaching the bottom re-enables live follow.

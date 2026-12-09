@@ -83,6 +83,7 @@ DEFAULT_PROVIDERS = {
 class Mahoraga:
     def __init__(self, yolo: bool = False, config_path: str | None = None):
         self.yolo = yolo
+        self._ctx_detect: dict[str, int | None] = {}
         self.cfg_path = pathlib.Path(config_path).expanduser() if config_path else CONFIG_PATH
         self.env_path = self.cfg_path.parent / ".env"
         _load_env_files(self.cfg_path.parent)
@@ -98,6 +99,7 @@ class Mahoraga:
             system_prompt=self._system_prompt(),
             max_tokens=self.cfg.get("context_window", 8192),
         )
+        self.refresh_context_window()   # set the real, per-model ctx window
         for role, content in mem.load_recent(30):
             if role == "user":
                 self.ctx.add_user(content)
@@ -172,6 +174,7 @@ class Mahoraga:
         self.cfg["active"] = name
         self._save_config()
         self.provider = self._make_provider(name, self.cfg["providers"][name])
+        self.refresh_context_window()
         return name
 
     def provider_key_ok(self) -> bool:
@@ -181,8 +184,52 @@ class Mahoraga:
 
     @property
     def context_window(self) -> int:
-        """Configured context window size (default 8192)."""
+        """The active model's context window, in tokens.
+
+        Resolution order (first hit wins):
+          1. per-model override  — providers.<p>.context_windows[<model>]
+          2. per-provider default — providers.<p>.context_window
+          3. detected from the endpoint (cached by `refresh_context_window`)
+          4. the global `context_window` (config.json / .env), default 8192
+        So a 128k cloud model shows 128k and a local model shows its n_ctx,
+        instead of every model inheriting one global number.
+        """
+        pcfg = self.active_cfg()
+        model = self.current_model()
+        per = (pcfg.get("context_windows") or {}).get(model)
+        if isinstance(per, int) and per > 0:
+            return per
+        prov = pcfg.get("context_window")
+        if isinstance(prov, int) and prov > 0:
+            return prov
+        key = f"{pcfg.get('base_url', '')}|{model}"
+        det = self._ctx_detect.get(key)
+        if isinstance(det, int) and det > 0:
+            return det
         return int(self.cfg.get("context_window", 8192))
+
+    def refresh_context_window(self) -> int:
+        """Detect (once, then cache) the active model's real context length.
+
+        Skips the network entirely when config already pins the value. Called at
+        startup and on every provider/model switch so the TUI's ctx display
+        tracks the active model. Never raises — detection is best-effort.
+        """
+        pcfg = self.active_cfg()
+        model = self.current_model()
+        per = (pcfg.get("context_windows") or {}).get(model)
+        prov = pcfg.get("context_window")
+        if not (isinstance(per, int) and per > 0) and not (
+                isinstance(prov, int) and prov > 0):
+            key = f"{pcfg.get('base_url', '')}|{model}"
+            if key not in self._ctx_detect:
+                try:
+                    self._ctx_detect[key] = self.provider.context_length(model)
+                except Exception:
+                    self._ctx_detect[key] = None
+        n = self.context_window
+        self.ctx.max_tokens = n
+        return n
 
     # ---- adding providers: the /key paste flow ----
     #
@@ -258,6 +305,7 @@ class Mahoraga:
         self.cfg["active"] = name
         self._save_config()
         self.provider = self._make_provider(name, self.cfg["providers"][name])
+        self.refresh_context_window()
 
     def _ping_batch(self, client: OpenAICompat, models: list[str],
                     timeout: float) -> list[tuple[str, int | None, str]]:
@@ -528,6 +576,7 @@ class Mahoraga:
         self.provider.model = name
         self.cfg["providers"][self.active_name()]["model"] = name
         self._save_config()
+        self.refresh_context_window()
         return name
 
     # ---- chat ----
