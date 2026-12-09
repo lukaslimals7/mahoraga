@@ -100,6 +100,19 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
   last 30 replayed on launch. `/memory` shows recent turns, `/clear` wipes them.
   History is the log; the files are what the model *knows*.
 
+### Backup & migration
+- **One file moves your whole setup** — `python -m mahoraga.migrate export ~/mahoraga-backup.zip`
+  bundles `config.json`, `memory.md`, `user.md`, and `signature.txt`. On the new
+  machine: `python -m mahoraga.migrate import ~/mahoraga-backup.zip` restores them
+  (and saves a safety copy of anything it overwrites).
+- **In the TUI:** `/backup export [path] [secrets]` · `/backup import <zip> [secrets]`.
+- **Secrets are opt-in.** Add `--with-secrets` (CLI) or the word `secrets` in the
+  TUI to include `.env` (API keys, app passwords). Without it, you re-add keys on
+  the new machine.
+- **Handle it securely.** A bundle can contain sensitive data. It is written mode
+  600 — keep it private and encrypted, at your own risk. Both commands print that
+  warning before doing anything.
+
 ### Skills
 - **Plain Markdown skills** — a skill is a folder with a `SKILL.md` (frontmatter
   `name` + `description`, then the instructions). No code, no dependencies.
@@ -167,6 +180,7 @@ python3 -m mahoraga
 | `/wheel` | banner size: `sticky` (default) · `auto` · `full` · a row count (2–28) |
 | `/new` | fresh context, history kept |
 | `/memory` | recent turns · `show` · `view` (scrollable viewer) · `dedupe` · `budget <n\|off>` · `edit [file]` · `export <path>` · `import <path>` |
+| `/backup` | `export [path] [secrets]` · `import <zip> [secrets]` — move memory + config to another machine (sensitive) |
 | `/clear` | wipe stored conversation history |
 | `/skills` | list skills · `show <name>` · `import <path\|url>` · `rm <name>` |
 | `/skill` | load a skill into this session |
@@ -252,6 +266,7 @@ mahoraga/
 │   ├── email_tools.py    ← agent tools: email_list/read/search/send/reply
 │   ├── email_state.py    ← security gate (enabled only while gateway runs)
 │   └── __main__.py       ← `python -m mahoraga.gateway` (setup + run + status)
+├── migrate.py            ← backup / restore memory + config (one zip)
 └── agent/
     ├── cli.py           ← the TUI (ANSI, stdlib only)
     ├── lineedit.py      ← raw-mode line editor

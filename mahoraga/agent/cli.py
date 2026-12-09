@@ -99,6 +99,7 @@ COMMAND_SPEC: list[tuple[str, str, str]] = [
     ("/pwd", "", "where the shell runs"),
     ("/mouse", "on|off", "wheel-scroll the pane (off = native copy/paste)"),
     ("/memory", "[show|view|dedupe|budget|edit|export|import]", "recent turns · show/view · dedupe · budget · edit · export/import"),
+    ("/backup", "export [path] [secrets] | import <zip> [secrets]", "back up / restore memory + config (sensitive)"),
     ("/clear", "", "wipe stored memory"),
     ("/skills", "[show|import|rm]", "list / show / import / remove skills"),
     ("/skill", "<name>", "load a skill into this session"),
@@ -113,6 +114,7 @@ STATIC_ARG_POOL: dict[str, list[str]] = {
     "/wheel": ["sticky", "auto", "full"],
     "/allow": ["rm"],
     "/memory": ["show", "view", "dedupe", "budget", "edit", "export", "import", "off"],
+    "/backup": ["export", "import", "secrets"],
     "/skills": ["show", "import", "rm"],
 }
 COMMAND_ALIASES = {"/exit": "/quit", "/q": "/quit"}
@@ -1598,6 +1600,57 @@ def cli():
                         tag = f"{GOLD}you{R0}" if role == "user" else f"{CYAN}mahoraga{R0}"
                         screen.say(f"{tag}: {content[:90]}")
                     screen.say(f"{DIM}/memory show · view · dedupe · budget · edit · export · import{R0}")
+            elif cmd == "/backup":
+                from .. import migrate
+                sub, _, rest = arg.partition(" ")
+                sub = sub.strip().lower()
+                toks = rest.split()
+                include_secrets = any(t.lower() == "secrets" for t in toks)
+                words = [t for t in toks if t.lower() != "secrets"]
+                data_dir = str(agent.cfg_path.parent)
+                if sub == "export":
+                    dest = words[0] if words else None
+                    try:
+                        rep = migrate.export_bundle(dest, data_dir, include_secrets)
+                    except Exception as e:
+                        screen.say(f"{RED}✗ {e}{R0}")
+                    else:
+                        screen.say(f"{GOLD}⚠ {migrate.WARNING}{R0}")
+                        screen.say(f"{GREEN}✓{R0} backup written to {DIM}{rep['path']}{R0}")
+                        screen.say(f"{DIM}files: {', '.join(rep['files'])}{R0}")
+                        if not include_secrets:
+                            screen.say(f"{DIM}no .env included — re-add keys on the new "
+                                       f"machine, or add 'secrets' to include them{R0}")
+                elif sub == "import":
+                    if not words:
+                        screen.say(f"{DIM}usage: /backup import <path.zip> [secrets]{R0}")
+                    else:
+                        src = words[0]
+                        items = [{"label": "Cancel", "value": "no", "mark": True},
+                                 {"label": "Import and overwrite", "value": "yes", "mark": False}]
+                        picked = screen.pick(
+                            "confirm import — overwrites config/memory", items,
+                            footer="↑↓ choose · enter · esc cancel")
+                        if picked != "yes":
+                            screen.say(f"{DIM}import cancelled{R0}")
+                        else:
+                            screen.say(f"{GOLD}⚠ {migrate.WARNING}{R0}")
+                            try:
+                                rep = migrate.import_bundle(src, data_dir, include_secrets)
+                            except Exception as e:
+                                screen.say(f"{RED}✗ {e}{R0}")
+                            else:
+                                agent.refresh_system()
+                                screen.say(f"{GREEN}✓{R0} imported: "
+                                           f"{', '.join(rep['written']) or 'nothing'}")
+                                if rep["skipped_secrets"]:
+                                    screen.say(f"{DIM}skipped .env — add 'secrets' to restore keys{R0}")
+                                if rep["safety_dir"]:
+                                    screen.say(f"{DIM}previous files saved to {rep['safety_dir']}{R0}")
+                                screen.say(f"{DIM}restart Mahoraga to apply config/provider changes{R0}")
+                else:
+                    screen.say(f"{DIM}usage: /backup export [path] [secrets] · "
+                               f"/backup import <path.zip> [secrets]{R0}")
             elif cmd == "/skills":
                 sub, _, rest = arg.partition(" ")
                 sub = sub.strip().lower()
