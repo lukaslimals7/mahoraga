@@ -51,6 +51,42 @@ got = keys(b"\x1b[<0;10;5M")           # plain click: ignored, no leak
 assert got == [(IGNORE, "")], got
 got = keys(b"\x1b[5~\x1b[6~")          # PgUp / PgDn
 assert got == [(PGUP, ""), (PGDN, "")], got
+
+# ---- bracketed paste ----
+# Paste protocol: ESC [ 200 ~  ...content...  ESC [ 201 ~
+# Newlines inside the paste must NOT be treated as ENTER.
+paste_blob = (
+    b"\x1b[200~"
+    b"curl -X POST http://127.0.0.1:9931/v1/chat/completions\n"
+    b"-H \"Content-Type: application/json\"\n"
+    b"-d '{\n"
+    b"  \"model\": \"LiraNuna/LFM3-1.7B-GGUF:Q4_K_M\",\n"
+    b"  \"messages\": [\n"
+    b"    {\n"
+    b"      \"role\": \"user\",\n"
+    b"      \"content\": \"What is 2 + 2?\"\n"
+    b"    }\n"
+    b"  ]\n"
+    b"}'"
+    b"\x1b[201~"
+)
+got = keys(paste_blob)
+# Should be ONE text action with the entire paste content (newlines preserved)
+assert len(got) == 1 and got[0][0] == TEXT, f"got {got}"
+assert "curl -X POST" in got[0][1] and "What is 2 + 2?" in got[0][1], got[0][1]
+assert got[0][1].count("\n") == 10, f"expected 10 newlines, got {got[0][1].count(chr(10))}"
+print("bracketed paste: OK")
+
+# empty paste
+got = keys(b"\x1b[200~\x1b[201~")
+assert got == [(TEXT, "")], f"empty paste: {got}"
+print("empty paste: OK")
+
+# incomplete paste (no closing marker) - should still return what we got
+got = keys(b"\x1b[200~hello")
+assert got == [(TEXT, "hello")], f"incomplete paste: {got}"
+print("incomplete paste: OK")
+
 print("key decoding: OK")
 
 # ---- line state ----

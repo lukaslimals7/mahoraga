@@ -179,6 +179,11 @@ class Mahoraga:
         env = self.active_cfg().get("api_key_env", "")
         return not env or bool(os.environ.get(env))
 
+    @property
+    def context_window(self) -> int:
+        """Configured context window size (default 8192)."""
+        return int(self.cfg.get("context_window", 8192))
+
     # ---- adding providers: the /key paste flow ----
     #
     # A pasted key must become a WORKING provider, not just a config entry.
@@ -541,7 +546,7 @@ class Mahoraga:
             pass
 
     def send(self, text: str, on_thinking=None, on_tool=None,
-             on_delta=None, on_reason=None, on_result=None) -> str:
+             on_delta=None, on_reason=None, on_result=None, on_usage=None) -> str:
         self.turn_count += 1
         budget = Budget(max_turns=self.cfg.get("max_turns", 20),
                         max_tokens=self.cfg.get("budget_tokens", 32_000))
@@ -551,7 +556,7 @@ class Mahoraga:
                           on_tool=on_tool, on_delta=on_delta,
                           on_reason=on_reason if reasoning else None,
                           tools_on=self.tools_enabled, on_result=on_result,
-                          reasoning=reasoning)
+                          reasoning=reasoning, on_usage=on_usage)
         mem.save_message("user", text)
         mem.save_message("assistant", answer)
         return answer

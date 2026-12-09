@@ -53,9 +53,10 @@ ALT_ON = "\033[?1049h"
 ALT_OFF = "\033[?1049l"
 NOWRAP = "\033[?7l"      # never autowrap: layout can't be shifted by long lines
 WRAP_ON = "\033[?7h"
+BRACKETED_PASTE_ON = "\033[?2004h"
+BRACKETED_PASTE_OFF = "\033[?2004l"
 
 _ANSI = re.compile(r"\x1b\[[0-9;]*m")
-
 
 _ANSI_FULL = re.compile(
     r"\x1b\[[0-9;?]*[ -/]*[@-~]"            # CSI: colours, cursor moves, clears
@@ -284,6 +285,17 @@ class Screen:
         self.resize_pending = threading.Event()
         self._input_snapshot = ("", "", 0)   # prompt, buf, cur for repaints
         self.approval_q = queue.Queue()  # tool calls waiting on the human
+        # metrics
+        self._turn_start = 0.0
+        self._tok_received = 0
+        self._last_tok_per_sec = 0.0
+        self._last_usage: dict = {}
+        self._context_tokens = 0
+        self._max_context = 8192
+        self._model_live = False
+        # pasted text preview
+        self._paste_preview: str | None = None
+        self._paste_lines = 0
 
     # ---- lifecycle ----
 
@@ -292,7 +304,8 @@ class Screen:
         # Mouse reporting is OPT-IN (self.mouse, /mouse on): tracking steals
         # the terminal's own text selection, so it stays off by default and
         # copy/paste works natively. PgUp/PgDn scroll without it.
-        sys.stdout.write(ALT_ON + NOWRAP + HIDE_CURSOR + "\033[?1007l")
+        # Enable bracketed paste so multi-line pastes arrive as one event.
+        sys.stdout.write(ALT_ON + NOWRAP + HIDE_CURSOR + "\033[?1007l" + BRACKETED_PASTE_ON)
         if self.mouse:
             sys.stdout.write("\033[?1000h\033[?1006h")
         sys.stdout.flush()
@@ -314,7 +327,7 @@ class Screen:
             restore(sys.stdin.fileno(), self._saved_tty)
         sys.stdout.write("\033[?1006l\033[?1000l"
                          + R0 + CURSOR_DEFAULT + SHOW_CURSOR
-                         + WRAP_ON + ALT_OFF + RESET)
+                         + WRAP_ON + ALT_OFF + RESET + BRACKETED_PASTE_OFF)
         sys.stdout.flush()
 
     # ---- painting ----
@@ -452,13 +465,38 @@ class Screen:
                 else:
                     cell.append(f"{text}{R0}\033[K")
             out.append("".join(cell))
+
+        # Paste preview overlay (shown at the bottom of the pane, above separator)
+        if self._paste_preview is not None:
+            self._paint_paste_preview(out)
+
         out.append("\033[u")
         sys.stdout.write("".join(out))
         sys.stdout.flush()
 
+    def _paint_paste_preview(self, out: list):
+        """Render the paste preview at the bottom of the pane."""
+        preview_lines = self._paste_preview.split("\n")
+        # Show up to pane_h - 2 lines of preview (leave room for hint)
+        max_preview = max(1, self.pane_h - 2)
+        show_lines = preview_lines[:max_preview]
+        hint = f" {DIM}Pasted {self._paste_lines} line{'s' if self._paste_lines != 1 else ''} — Enter to insert, Esc to cancel{R0}"
+        start_row = self.pane_top + self.pane_h - len(show_lines) - 1
+        for i, line in enumerate(show_lines):
+            row = start_row + i
+            line_num = f"{i + 1:3d}∙ "
+            text = line_num + line
+            text = one_line(text)
+            if len(text) > self.cols - 1:
+                text = text[:self.cols - 1]
+            out.append(_at(row) + f"{DIM}{text}{R0}\033[K")
+        # Hint row
+        hint_row = start_row + len(show_lines)
+        out.append(_at(hint_row) + hint + "\033[K")
+
     def _paint_bottom(self):
         """Rule + status bar (the interactive footer): cwd (branch) left,
-        (provider) model • state right. Painted every frame."""
+        (provider) model • state right. Metrics: context, tok/s, time, live."""
         out = ["\033[s"]
         out.append(_at(self.sep_row) + f"{DIM}{'─' * (self.cols - 1)}{R0}\033[K")
         if self.busy:
@@ -473,11 +511,54 @@ class Screen:
         else:
             state = f"{DIM}{self.status}{R0}"
             plain = self.status
-        left = f" {DIM}{one_line(self.status_left_extra)}{R0}" if self.status_left_extra else ""
-        right_plain = (f"{self.status_right_extra} • {plain}"
-                       if self.status_right_extra else plain)
-        right = (f"{GOLD}{one_line(self.status_right_extra)}{R0} {DIM}•{R0} {state}"
-                 if self.status_right_extra else state)
+
+        # left side: cwd + context size / max context
+        left_parts = []
+        if self.status_left_extra:
+            left_parts.append(f" {DIM}{one_line(self.status_left_extra)}{R0}")
+        if self._context_tokens or self._max_context:
+            ctx_str = f"{self._context_tokens:,}" if self._context_tokens else "0"
+            max_str = f"{self._max_context:,}" if self._max_context else "?"
+            left_parts.append(f" {DIM}ctx:{ctx_str}/{max_str}{R0}")
+        left = "".join(left_parts)
+
+        # right side: metrics + (provider) model • state
+        right_parts = []
+        import time as _time
+        if self._model_live and self._turn_start:
+            elapsed = _time.time() - self._turn_start
+            # tokens/sec
+            if self._last_tok_per_sec > 0:
+                right_parts.append(f"{DIM}{self._last_tok_per_sec:.1f} tok/s{R0}")
+            # elapsed time
+            right_parts.append(f"{DIM}{elapsed:.1f}s{R0}")
+            # live indicator
+            right_parts.append(f"{GREEN}● live{R0}")
+        elif self.status_right_extra:
+            # model loaded but idle
+            right_parts.append(f"{DIM}● ready{R0}")
+        # provider/model
+        if self.status_right_extra:
+            right_parts.append(f"{GOLD}{one_line(self.status_right_extra)}{R0}")
+
+        right_plain_parts = []
+        if self._model_live and self._turn_start:
+            elapsed = _time.time() - self._turn_start
+            if self._last_tok_per_sec > 0:
+                right_plain_parts.append(f"{self._last_tok_per_sec:.1f} tok/s")
+            right_plain_parts.append(f"{elapsed:.1f}s")
+            right_plain_parts.append("live")
+        elif self.status_right_extra:
+            right_plain_parts.append("ready")
+        if self.status_right_extra:
+            right_plain_parts.append(self.status_right_extra)
+        right_plain = " • ".join(right_plain_parts) if right_plain_parts else plain
+        if self.status_right_extra and not self._model_live:
+            # fallback when not live: just provider/model + state
+            right_plain = f"{self.status_right_extra} • {plain}"
+
+        right = " ".join(right_parts) if right_parts else state
+
         x = self.cols - 1 - vis_len(right_plain)
         out.append(_at(self.status_row) + left + "\033[K")
         out.append(_at(self.status_row, max(2, x)) + right + "\033[K")
@@ -625,6 +706,29 @@ class Screen:
         self._stream_idx = {}
         self._dirty.set()
 
+    def _show_paste_preview(self, text: str) -> bool:
+        """Show pasted text as a preview in the pane with line numbers.
+        Returns True to consume the paste (preview shown), False to insert normally."""
+        self._paste_preview = text
+        self._paste_lines = text.count("\n") + (1 if text and not text.endswith("\n") else 0)
+        self._dirty.set()
+        return True  # consumed - preview shown, will insert on Enter via on_enter
+
+    def _clear_paste_preview(self):
+        self._paste_preview = None
+        self._paste_lines = 0
+        self._dirty.set()
+
+    def _insert_paste_preview(self, buf: str, cur: int) -> tuple[str, int]:
+        """Insert the pending paste preview at cursor position."""
+        if self._paste_preview is None:
+            return buf, cur
+        paste_text = self._paste_preview
+        self._clear_paste_preview()
+        new_buf = buf[:cur] + paste_text + buf[cur:]
+        new_cur = cur + len(paste_text)
+        return new_buf, new_cur
+
     def _redraw_input(self, prompt: str, buf: str, cur: int):
         """Paint the input row with the live buffer; horizontal scroll when
         the line is longer than the row (nowrap clips, it never wraps)."""
@@ -645,13 +749,37 @@ class Screen:
         `poll` (seconds) wakes the loop when idle so `on_approval` can open the
         permission card; None restores the old block-forever behaviour.
         """
+        def on_paste(text: str) -> bool:
+            # show paste preview in the pane, wait for Enter/Esc
+            return self._show_paste_preview(text)
+
+        def on_enter(buf: str, cur: int) -> bool:
+            # if there's a pending paste preview, insert it and consume Enter
+            if self._paste_preview is not None:
+                new_buf, new_cur = self._insert_paste_preview(buf, cur)
+                # update the line editor's state directly
+                editor.state.buf = new_buf
+                editor.state.cur = new_cur
+                self._redraw_input(prompt, new_buf, new_cur)
+                return True  # consumed Enter, don't submit yet
+            return False  # normal submit
+
+        def on_escape() -> bool:
+            # cancel paste preview if active
+            if self._paste_preview is not None:
+                self._clear_paste_preview()
+                return True  # consumed
+            return False  # ignore
+
         editor = LineEditor(self._redraw_input, history=history,
                             completer=completer, on_options=on_options,
                             on_scroll=self.scroll_by,
                             on_follow=self.scroll_follow,
                             on_expand=on_expand,
                             on_interrupt=on_interrupt,
-                            on_approval=on_approval, poll=poll)
+                            on_approval=on_approval,
+                            on_paste=on_paste, on_enter=on_enter,
+                            on_escape=on_escape, poll=poll)
         sys.stdout.write(SHOW_CURSOR + CURSOR_BLINK)
         sys.stdout.flush()
         try:
@@ -916,6 +1044,7 @@ def cli():
         screen.status_left_extra = f"{short} ({branch})" if branch else short
         extra = "" if agent.cfg.get("reasoning", True) else " · no-think"
         screen.status_right_extra = f"({agent.active_name()}) {agent.current_model()}{extra}"
+        screen._max_context = agent.context_window
 
     def on_tool(name, args):
         if name in ("shell", "bash", "run_command"):
@@ -933,10 +1062,15 @@ def cli():
         screen.kick()
 
     def run_turn(text):
+        import time as _time
         screen.user_msg(text)
         screen.status = "thinking…"
         screen.finish_stream()
         screen.set_busy(True)          # shrinks the wheel, gives the rows to the pane
+        screen._turn_start = _time.time()
+        screen._tok_received = 0
+        screen._model_live = True
+        screen._context_tokens = agent.ctx.estimate_tokens()
         screen.kick()
 
         def on_thinking():
@@ -947,17 +1081,27 @@ def cli():
         def on_delta(piece):
             screen.status = "speaking…"
             screen.stream_piece(piece, "", "answer")
+            screen._tok_received += len(piece) // 3  # rough token estimate
+            elapsed = _time.time() - screen._turn_start
+            if elapsed > 0:
+                screen._last_tok_per_sec = screen._tok_received / elapsed
 
         def on_reason(piece):
             screen.status = "thinking…"
             screen.stream_piece(piece, "", "think")
 
+        def on_usage(usage):
+            screen._last_usage = usage
+            screen._context_tokens = agent.ctx.estimate_tokens()
+
         try:
             answer = agent.send(text, on_thinking=on_thinking,
                                 on_delta=on_delta, on_reason=on_reason,
-                                on_tool=on_tool, on_result=on_result)
+                                on_tool=on_tool, on_result=on_result,
+                                on_usage=on_usage)
         except (KeyboardInterrupt, Cancelled):
             screen.set_busy(False)
+            screen._model_live = False
             screen.status = "stopped"
             screen.finish_stream()
             screen.say(f"{DIM}⏹ stopped — kept whatever streamed so far{R0}")
@@ -966,6 +1110,7 @@ def cli():
             return
         except Exception as e:
             screen.set_busy(False)
+            screen._model_live = False
             screen.status = "ready"
             screen.finish_stream()
             screen.say(f"{RED}✗ {e}{R0}")
@@ -976,8 +1121,10 @@ def cli():
             screen.kick()
             return
         screen.set_busy(False)
+        screen._model_live = False
         screen.status = "ready"
         screen.finish_stream()
+        screen._context_tokens = agent.ctx.estimate_tokens()
         if not answer:
             screen.say(f"{GREEN}(no text){R0}")
         screen.say("")

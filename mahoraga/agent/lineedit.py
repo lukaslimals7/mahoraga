@@ -82,6 +82,21 @@ def decode_key(reader) -> tuple[str, str]:
         if s[:1] in ("[", "O") and s[-1] in _CSI_FINAL:
             return _CSI_FINAL[s[-1]], ""
         if s[:1] in ("[", "O") and s[-1] == "~":
+            # bracketed paste: ESC [ 200 ~ ...content... ESC [ 201 ~
+            if s == "[200~":
+                # accumulate paste content until the closing ESC [ 201 ~
+                paste_bytes = b""
+                while True:
+                    nb = reader()
+                    if not nb:
+                        break
+                    paste_bytes += nb
+                    if paste_bytes.endswith(b"\x1b[201~"):
+                        paste_bytes = paste_bytes[:-6]  # strip the closing marker
+                        break
+                # normalize line endings to \n
+                text = paste_bytes.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
+                return TEXT, text
             return _CSI_TILDE.get(s[1:-1].split(";")[0], IGNORE), ""
         return IGNORE, ""
     if b in (b"\r", b"\n"):
@@ -229,12 +244,19 @@ class LineEditor:
 
     completer(buf, cur) -> (new_buf, new_cur, matches) | None
     on_options(matches) -> None   (e.g. print them into the pane)
+    on_paste(text) -> bool        called when a bracketed paste arrives;
+                                  return True to consume (show preview), False to insert
+    on_enter(buf, cur) -> bool    called when Enter is pressed;
+                                  return True to consume (don't submit), False to submit
+    on_escape() -> bool           called when Esc is pressed;
+                                  return True to consume, False to ignore
     """
 
     def __init__(self, redraw, history: list[str] | None = None,
                  completer=None, on_options=None,
                  on_scroll=None, on_follow=None, on_expand=None,
-                 on_interrupt=None, on_approval=None, poll=None):
+                 on_interrupt=None, on_approval=None, on_paste=None,
+                 on_enter=None, on_escape=None, poll=None):
         self.redraw = redraw          # (prompt, buf, cur) -> paints the row
         self.state = LineState(history)
         self.completer = completer
@@ -247,6 +269,12 @@ class LineEditor:
         # () -> bool; called when the key wait times out, so a tool call can
         # open its approval card without a second thread reading stdin.
         self.on_approval = on_approval
+        # (text) -> bool; True = paste handled (preview shown), False = insert normally
+        self.on_paste = on_paste
+        # (buf, cur) -> bool; True = enter consumed, False = submit
+        self.on_enter = on_enter
+        # () -> bool; True = escape consumed, False = ignore
+        self.on_escape = on_escape
         self.poll = poll              # seconds; None = block forever (old behaviour)
 
     def read(self, prompt: str) -> str:
@@ -292,11 +320,24 @@ class LineEditor:
                 self.redraw(prompt, st.buf, st.cur)
                 continue
             if action == TEXT:
+                # bracketed paste detection: multi-line text from a paste
+                if "\n" in text and self.on_paste:
+                    if self.on_paste(text):
+                        # paste handled by callback (preview shown), don't insert
+                        continue
                 st.insert(text)
                 if self.on_follow:
                     self.on_follow()
             elif action == ENTER:
+                if self.on_enter and self.on_enter(st.buf, st.cur):
+                    # enter consumed by callback (e.g. paste confirmation)
+                    continue
                 return
+            elif action == IGNORE:
+                # bare ESC or unrecognized sequence — cancel paste preview if active
+                if self.on_escape and self.on_escape():
+                    self.redraw(prompt, st.buf, st.cur)
+                    continue
             elif action == BACKSPACE:
                 st.backspace()
             elif action == DELETE:
