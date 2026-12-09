@@ -156,6 +156,23 @@ gw.send_reply(incoming2, "second reply")
 refs = fake_smtp.sent_msgs[-1]["References"]
 check("threaded References chain", "<orig@mail>" in refs and "<second@mail>" in refs, True)
 
+# ---- 6b. the gateway refuses agent chatter as a reply body ----------------
+n_before = len(fake_smtp.sent_msgs)
+blocked = gw.send_reply(
+    incoming,
+    "The email is the latest message, confirming the draft **d2** was sent. "
+    "I can run `email_read(uid=166)`. Let me know what you need!")
+check("chatter reply refused", blocked, "")
+check("chatter reply not sent", len(fake_smtp.sent_msgs), n_before)
+
+clean_id = gw.send_reply(incoming, "Hi Alice,\n\nThanks for the note.\n\nBest,\nMahoraga")
+check("clean reply sent", bool(clean_id), True)
+_last = fake_smtp.sent_msgs[-1]
+_part = _last.get_payload()[0] if _last.is_multipart() else _last
+body_txt = _part.get_payload(decode=True).decode()
+check("clean reply keeps content", "Thanks for the note" in body_txt, True)
+check("clean reply drops agent name", "Mahoraga" in body_txt, False)
+
 
 # ---- 7. config from env ---------------------------------------------------
 os.environ["GMAIL_ADDRESS"] = "env@bot.com"

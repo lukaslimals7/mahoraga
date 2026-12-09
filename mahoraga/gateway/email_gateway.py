@@ -30,6 +30,8 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formatdate, parseaddr
 
+from .email_text import prepare_outgoing
+
 logger = logging.getLogger("mahoraga.gateway.email")
 
 
@@ -355,6 +357,12 @@ class EmailGateway:
     # -- reply ------------------------------------------------------------- #
 
     def send_reply(self, incoming: InboundEmail, body: str) -> str:
+        clean, reason = prepare_outgoing(body, self.cfg.signature())
+        if reason:
+            logger.warning("[email] refusing to send reply to %s — %s",
+                           incoming.sender_addr, reason)
+            return ""
+        assert clean is not None
         thread = self._threads.get(incoming.sender_addr, {})
         subject = incoming.subject
         if not subject.lower().startswith("re:"):
@@ -369,7 +377,7 @@ class EmailGateway:
             msg["In-Reply-To"] = incoming.message_id
             prior = thread.get("message_id", "")
             msg["References"] = f"{prior} {incoming.message_id}".strip() if prior else incoming.message_id
-        msg.attach(MIMEText(body, "plain", "utf-8"))
+        msg.attach(MIMEText(clean, "plain", "utf-8"))
         smtp = self._smtp()
         try:
             smtp.login(self.cfg.address, self.cfg.login_password())
@@ -386,13 +394,21 @@ class EmailGateway:
 
     def _answer(self, incoming: InboundEmail) -> None:
         prompt = (
+            "You are the account owner replying to an email. Write ONLY the plain-text "
+            "email body to send back: a greeting, the answer, and a sign-off. Do not "
+            "add a subject line, do not mention drafts, message IDs/UIDs, tools, or "
+            "your own process, and do not use markdown fences.\n\n"
             f"[Email from {incoming.sender_name} <{incoming.sender_addr}>]\n"
             f"Subject: {incoming.subject}\n\n{incoming.body}"
         )
         logger.info("[email] answering %s — %r", incoming.sender_addr, incoming.subject[:60])
         answer = self.agent.send(prompt)
-        self.send_reply(incoming, answer)
-        logger.info("[email] replied to %s (%d chars)", incoming.sender_addr, len(answer))
+        message_id = self.send_reply(incoming, answer)
+        if message_id:
+            logger.info("[email] replied to %s (%d chars)", incoming.sender_addr, len(answer))
+        else:
+            logger.warning("[email] reply to %s blocked by the outgoing guard — not sent",
+                           incoming.sender_addr)
 
     def run(self, max_cycles: int | None = None) -> None:
         """Block, polling forever (or ``max_cycles`` times for tests)."""

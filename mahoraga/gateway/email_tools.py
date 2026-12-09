@@ -34,6 +34,8 @@ from email.utils import formatdate, parseaddr
 
 from . import email_state
 from .email_gateway import EmailConfig, _decode_mime_header, _extract_body
+from .email_text import (agent_chatter, prepare_outgoing, sanitize_body,
+                         strip_self_signoff as _strip_self_signoff)
 
 
 def _gate() -> str | None:
@@ -197,71 +199,13 @@ def email_search(query: str, count: int = 10, folder: str = "INBOX") -> str:
 _DRAFTS: dict[str, dict] = {}
 _DRAFT_SEQ = itertools.count(1)
 
-# A local model sometimes hands its *own* status/chat text to the tool as the
-# email body ("confirming the draft d2 was sent… I can run `email_read(uid=166)`").
-# That goes verbatim to a human, so refuse it and make the model write the email.
-_CHATTER_RULES = [
-    (r"(?<![\w.])email_(read|draft|send|reply|list|search|cancel|set_signature)\s*\(",
-     "a tool call"),
-    (r"\bdraft\s*\**\s*d\d+\b", "a draft id"),
-    (r"\bdraft\s+\w+\s+ready\b", "a draft preview header"),
-    (r"not sent yet|show this to the user|only call email_send|threads to:",
-     "a draft preview"),
-    (r"\bno new emails (were|have been) added\b", "status narration"),
-]
-_CHATTER_RE = [(re.compile(p, re.I), label) for p, label in _CHATTER_RULES]
-
-# Echoed tool arguments the model sometimes leaves in the body, e.g.
-# "Attachments: [~/Desktop/cv]" — leaks a local path to the recipient.
-_ARG_ECHO_RE = re.compile(r"\s*attachments?\s*:\s*\[[^\]]*\]\s*", re.I)
-
-
-def _agent_chatter(body: str) -> str | None:
-    """Return a short reason if `body` looks like agent chatter, not email text."""
-    for rx, label in _CHATTER_RE:
-        if rx.search(body or ""):
-            return label
-    return None
-
-
-def _strip_arg_echo(body: str) -> str:
-    """Remove tool-argument echoes (``Attachments: [...]``) from a draft body."""
-    return _ARG_ECHO_RE.sub(" ", body or "").strip()
-
-
-def _strip_self_signoff(body: str) -> str:
-    """Drop a trailing sign-off that is just the agent's name ("Mahoraga").
-
-    Models sometimes append '— Mahoraga' / 'Best, Mahoraga'. Outgoing mail must
-    carry the *user's* identity, so a trailing standalone name line (with any
-    dash/comma/punctuation) is removed, plus a bare salutation directly above it.
-    """
-    lines = (body or "").rstrip().splitlines()
-
-    def _bare(line: str) -> str:
-        return line.strip().strip("-—–,:;. ").strip().lower()
-
-    names = {"mahoraga", "the mahoraga", "mahoraga agent", "your mahoraga"}
-    signoffs = {"best", "thanks", "thank you", "regards", "cheers",
-                "sincerely", "warmly", "yours"}
-    changed = True
-    while changed and lines:
-        changed = False
-        if lines and _bare(lines[-1]) in names:
-            lines.pop()
-            changed = True
-            if lines and _bare(lines[-1]) in signoffs:
-                lines.pop()
-    return "\n".join(lines).rstrip()
+# Body cleaning + chatter guardrails live in `email_text` (shared with the gateway).
 
 
 def _compose_body(body: str, cfg: EmailConfig) -> str:
     """Clean the agent's draft and append the *user's* signature (if set)."""
-    text = _strip_self_signoff(_strip_arg_echo(body))
-    sig = cfg.signature()
-    if sig and sig not in text:
-        text = (text.rstrip() + "\n\n" + sig).strip() if text.strip() else sig
-    return text
+    text, _err = prepare_outgoing(body, cfg.signature())
+    return text or ""
 
 
 # ---- attachments ----------------------------------------------------------
@@ -383,7 +327,7 @@ def email_draft(to: str = "", subject: str = "", body: str = "",
                     "start a separate/new email, pass new_thread=true. Do not create "
                     "a separate thread for a reply.",
         })
-    reason = _agent_chatter(body)
+    reason = agent_chatter(sanitize_body(body))
     if reason:
         return json.dumps({
             "error": f"refusing to draft: the body looks like your own status/chat "
@@ -479,6 +423,12 @@ def email_send(draft_id: str) -> str:
     if not _approve_send(draft):
         return "cancelled — the user did not approve sending; the draft is still here."
     body = draft["body"] or ""
+    reason = agent_chatter(sanitize_body(body))
+    if reason:
+        return json.dumps({
+            "error": f"refusing to send: the draft body looks like agent chatter ({reason})",
+            "hint": "the draft is still here — rewrite it with email_draft/email_reply.",
+        })
     files = draft.get("attachments") or []
     if files:
         msg = MIMEMultipart("mixed")

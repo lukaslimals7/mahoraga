@@ -149,6 +149,12 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
   (`python -m mahoraga.gateway signature`); a stray "— Mahoraga" sign-off is
   stripped. Gated by a security switch: the tools only work while you've started
   the gateway.
+- **Clean mail on any model** — every send path (agent draft/reply/send *and* the
+  gateway's auto-reply) runs the body through one sanitizer: it unwraps pasted
+  draft previews/code fences, drops echoed `Attachments: [...]` and `Subject:`
+  lines, and **refuses to send** a body that is only agent chatter (tool names,
+  draft ids, UIDs). Deterministic, so a 1B local model gets the same guarantee as
+  a frontier one.
 - Full guide → [docs/EMAIL_GATEWAY.md](docs/EMAIL_GATEWAY.md).
 
 ---

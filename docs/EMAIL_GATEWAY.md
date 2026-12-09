@@ -156,6 +156,24 @@ python -m mahoraga.gateway signature     # show the current one
 If you set none, mail goes out with **no** signature — and any stray "Mahoraga"
 sign-off the model tries to add is stripped automatically.
 
+### Outgoing guard — same rules on every model
+
+A local model can leak its own narration into a mail ("confirming the draft d2
+was sent… I can run `email_read(uid=166)`") or echo tool args
+("Attachments: [~/Desktop/cv]"). Every send path — the agent's `email_draft` /
+`email_reply` / `email_send` **and** the gateway's background auto-reply — runs
+the body through one sanitizer (`mahoraga/gateway/email_text.py`):
+
+- pulls the real body out of a pasted draft preview and unwraps code fences;
+- drops a leading `Subject:` line, a "here's the email:" preamble, and echoed
+  `Attachments: [...]`;
+- **refuses to send** a body that is only agent chatter (tool calls, draft ids,
+  UIDs, status text) instead of mailing it — the draft stays so you can fix it;
+- appends only *your* signature and strips any "— Mahoraga".
+
+The checks are deterministic, so the guarantee does not depend on which model is
+running. Sending stays two-step: draft → review → approve → send.
+
 They live in `mahoraga/gateway/email_tools.py` and are registered from
 `plugins.register_all()`, so every Mahoraga build has them.
 
