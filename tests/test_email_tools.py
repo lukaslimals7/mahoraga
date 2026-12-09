@@ -144,6 +144,34 @@ check("sent body has NO agent name", "Mahoraga" in body_txt, False)
 check("draft consumed", et.email_send(did).startswith('{"error"'), True)
 
 
+# ---- 5b. refuse a body that is the agent's own status/chat ----------------
+bad = et.email_draft(
+    reply_to_uid="101",
+    body="The email from the team is the latest message, confirming the draft **d2** "
+         "was sent. No new emails were added.\n\nIf you'd like to check the status of "
+         "draft **d2**, I can run `email_read(uid=166)`. Let me know what you need!")
+check("chatter body refused", bad.startswith('{"error"'), True)
+contains("chatter error explains", "status/chat", bad)
+contains("chatter error says rewrite", "Rewrite the body", bad)
+
+check("tool call in body refused",
+      et.email_draft(reply_to_uid="101",
+                     body='Sure — just run `email_send("d3")` and it goes.'
+                     ).startswith('{"error"'), True)
+
+check("clean body still drafts",
+      et.email_draft(reply_to_uid="101",
+                     body="Thanks Ada — that works for me. I'll send the notes today.\n\n"
+                          "Best,\nAlice").startswith("Draft "), True)
+
+# echoed tool args ("Attachments: [~/Desktop/cv]") are stripped, not sent
+echoed = et.email_draft(reply_to_uid="101",
+                        body="Please find my resume attached. Attachments: [~/Desktop/cv]"
+                             "\n\nThanks!")
+check("arg echo stripped", "Attachments:" not in echoed, True)
+check("arg echo kept the real text", "Please find my resume attached" in echoed, True)
+
+
 # ---- 6. new email; denial keeps the draft; approve later ------------------
 draft_out2 = et.email_draft(to="bob@mail.com", subject="Joke", body="Knock knock",
                             new_thread=True)

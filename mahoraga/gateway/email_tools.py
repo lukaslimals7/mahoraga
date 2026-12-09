@@ -22,6 +22,7 @@ import json
 import mimetypes
 import os
 import pathlib
+import re
 import smtplib
 import ssl
 import uuid
@@ -196,6 +197,37 @@ def email_search(query: str, count: int = 10, folder: str = "INBOX") -> str:
 _DRAFTS: dict[str, dict] = {}
 _DRAFT_SEQ = itertools.count(1)
 
+# A local model sometimes hands its *own* status/chat text to the tool as the
+# email body ("confirming the draft d2 was sent… I can run `email_read(uid=166)`").
+# That goes verbatim to a human, so refuse it and make the model write the email.
+_CHATTER_RULES = [
+    (r"(?<![\w.])email_(read|draft|send|reply|list|search|cancel|set_signature)\s*\(",
+     "a tool call"),
+    (r"\bdraft\s*\**\s*d\d+\b", "a draft id"),
+    (r"\bdraft\s+\w+\s+ready\b", "a draft preview header"),
+    (r"not sent yet|show this to the user|only call email_send|threads to:",
+     "a draft preview"),
+    (r"\bno new emails (were|have been) added\b", "status narration"),
+]
+_CHATTER_RE = [(re.compile(p, re.I), label) for p, label in _CHATTER_RULES]
+
+# Echoed tool arguments the model sometimes leaves in the body, e.g.
+# "Attachments: [~/Desktop/cv]" — leaks a local path to the recipient.
+_ARG_ECHO_RE = re.compile(r"\s*attachments?\s*:\s*\[[^\]]*\]\s*", re.I)
+
+
+def _agent_chatter(body: str) -> str | None:
+    """Return a short reason if `body` looks like agent chatter, not email text."""
+    for rx, label in _CHATTER_RE:
+        if rx.search(body or ""):
+            return label
+    return None
+
+
+def _strip_arg_echo(body: str) -> str:
+    """Remove tool-argument echoes (``Attachments: [...]``) from a draft body."""
+    return _ARG_ECHO_RE.sub(" ", body or "").strip()
+
 
 def _strip_self_signoff(body: str) -> str:
     """Drop a trailing sign-off that is just the agent's name ("Mahoraga").
@@ -225,7 +257,7 @@ def _strip_self_signoff(body: str) -> str:
 
 def _compose_body(body: str, cfg: EmailConfig) -> str:
     """Clean the agent's draft and append the *user's* signature (if set)."""
-    text = _strip_self_signoff(body)
+    text = _strip_self_signoff(_strip_arg_echo(body))
     sig = cfg.signature()
     if sig and sig not in text:
         text = (text.rstrip() + "\n\n" + sig).strip() if text.strip() else sig
@@ -350,6 +382,16 @@ def email_draft(to: str = "", subject: str = "", body: str = "",
             "hint": "to answer a message call email_reply(uid=...); to intentionally "
                     "start a separate/new email, pass new_thread=true. Do not create "
                     "a separate thread for a reply.",
+        })
+    reason = _agent_chatter(body)
+    if reason:
+        return json.dumps({
+            "error": f"refusing to draft: the body looks like your own status/chat "
+                     f"({reason}), not an email to a person",
+            "hint": "The body is sent verbatim to a human. Write ONLY the email they "
+                    "should read — greeting, answer, sign-off. Do not mention drafts, "
+                    "UIDs, tool names (email_*), status, or what you can run. Rewrite "
+                    "the body and call again.",
         })
     body = _compose_body(body, cfg)
     files, aerr = _resolve_attachments(attachments)
@@ -547,11 +589,14 @@ def register_email_tools(reg) -> None:
         "MUST pass new_thread=true to confirm. To answer an existing message, use "
         "email_reply(uid=...) instead so it stays in the same thread — do NOT "
         "start a new thread to reply. Attach files via `attachments` (a file or "
-        "directory path, or a list). Returns a preview; it does NOT send.",
+        "directory path, or a list). Returns a preview; it does NOT send. The "
+        "`body` is what the recipient reads — never include your own status, tool "
+        "names, draft ids or UIDs.",
         {"type": "object", "properties": {
             "to": {"type": "string", "description": "recipient email address"},
             "subject": {"type": "string"},
-            "body": {"type": "string", "description": "message text, no signature"},
+            "body": {"type": "string", "description": "the email text only (what the "
+                     "recipient reads) — no status, tool names, draft ids/UIDs, or signature"},
             "attachments": {
                 "type": "array", "items": {"type": "string"},
                 "description": "file or directory paths to attach (a directory "
@@ -572,7 +617,8 @@ def register_email_tools(reg) -> None:
         "optional. Returns a draft preview; it does NOT send.",
         {"type": "object", "properties": {
             "uid": {"type": "string", "description": "UID of the message to reply to"},
-            "body": {"type": "string", "description": "reply text, no signature"},
+            "body": {"type": "string", "description": "the reply text only (what the "
+                     "recipient reads) — no status, tool names, draft ids/UIDs, or signature"},
             "attachments": {
                 "type": "array", "items": {"type": "string"},
                 "description": "file or directory paths to attach"},
