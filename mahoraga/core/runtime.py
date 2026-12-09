@@ -669,6 +669,27 @@ class Mahoraga:
         self.refresh_system()
         return rep
 
+    def memory_dedupe(self) -> dict:
+        """Collapse duplicate lines in both files; refresh the live prompt."""
+        rep = {name: self.memory.dedupe(name) for name in ("memory.md", "user.md")}
+        self.refresh_system()
+        return rep
+
+    def memory_budget(self):
+        """Current per-file injection budget in chars (None/0 = unlimited)."""
+        return self.cfg.get("memory_budget", 2000)
+
+    def set_memory_budget(self, value):
+        """Set the per-file memory budget. 0 or None = no cap. Persists + refreshes."""
+        self.cfg["memory_budget"] = value
+        self._save_config()
+        self.refresh_system()
+        return value
+
+    def memory_lines(self) -> dict:
+        """Memory file contents as line lists, for the TUI viewer."""
+        return {name: self.memory.lines(name) for name in ("memory.md", "user.md")}
+
     # ---- skills ----
 
     def skills_list(self) -> list[dict]:

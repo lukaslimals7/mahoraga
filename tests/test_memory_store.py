@@ -109,6 +109,12 @@ check("append dedupes too", st.append("memory.md", "alpha"), False)
 check("remove counts matches", st.remove("memory.md", "alph"), 1)
 check("remove actually removed", "alpha" in st.read("memory.md"), False)
 
+# ---- budget: 0 / None means "no cap" ----
+st.write("memory.md", "x" * 5000)
+check("positive budget truncates", "truncated" in st.inject(budget=100), True)
+check("budget=0 injects full (no cap)", "truncated" in st.inject(budget=0), False)
+check("budget=None injects full (no cap)", "truncated" in st.inject(budget=None), False)
+
 print()
 if fails:
     print(f"{len(fails)} FAILED: {fails}")

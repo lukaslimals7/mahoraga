@@ -110,19 +110,24 @@ class MemoryStore:
 
     # ---- prompt injection ----
 
-    def inject(self, budget: int = DEFAULT_BUDGET) -> str:
+    def inject(self, budget: int | None = DEFAULT_BUDGET) -> str:
         """The block appended to the system prompt. Capped per file so a
-        long memory can never crowd out the conversation."""
+        long memory can never crowd out the conversation.
+
+        ``budget`` of ``None`` or ``<= 0`` means **no cap** (inject the whole
+        file). A positive value truncates with a marker.
+        """
         out = []
         for name, title in (("memory.md", "PERSISTENT MEMORY"),
                             ("user.md", "USER PROFILE")):
             body = self.read(name).strip()
             if not body:
                 continue
-            if len(body) > budget:
+            if budget and budget > 0 and len(body) > budget:
                 body = (body[:budget]
                         + f"\n… [truncated — {len(body)} chars total, "
-                          f"edit {self.dir / name}]")
+                          f"edit {self.dir / name}; raise memory_budget or set 0 "
+                          f"for no cap]")
             out.append(f"## {title}\n{body}")
         return "\n\n".join(out)
 

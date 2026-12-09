@@ -79,6 +79,9 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
   prompt on **every** turn. Plain text, editable by hand, diffable.
 - **A per-file budget** (default 2,000 chars) keeps a long memory from crowding out
   the conversation; the block is truncated with a marker rather than dropped.
+  Set `memory_budget` in `config.json` (or `/memory budget <n|off>`) — a positive
+  value caps it, `0`/`off` injects the whole file (no cap), so you tune how much
+  context your local or cloud model spends.
 - **Import / export** — `/memory export <path>` writes one JSON bundle (or a
   directory of the two files); `/memory import <path>` reads it back. Move your
   memory between machines, or keep it in git.
@@ -90,6 +93,9 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
   a fact you just told it applies **this** session, not next restart. A
   memory-discipline line in the prompt tells the model to save durable facts, apply
   them without re-asking, and `forget` the old one when corrected.
+- **Inspect and tidy** — `/memory view` opens a scrollable, filterable viewer of
+  both files; `/memory dedupe` collapses duplicate lines; `/memory show` prints
+  them with per-file counts.
 - **Conversation history** — every turn also lands in SQLite (`~/.mahoraga/memory.db`),
   last 30 replayed on launch. `/memory` shows recent turns, `/clear` wipes them.
   History is the log; the files are what the model *knows*.
@@ -160,7 +166,7 @@ python3 -m mahoraga
 | `/reasoning on\|off` | show/hide the model's thinking (persisted) |
 | `/wheel` | banner size: `sticky` (default) · `auto` · `full` · a row count (2–28) |
 | `/new` | fresh context, history kept |
-| `/memory` | recent stored turns · `show` · `edit [file]` · `export <path>` · `import <path>` |
+| `/memory` | recent turns · `show` · `view` (scrollable viewer) · `dedupe` · `budget <n\|off>` · `edit [file]` · `export <path>` · `import <path>` |
 | `/clear` | wipe stored conversation history |
 | `/skills` | list skills · `show <name>` · `import <path\|url>` · `rm <name>` |
 | `/skill` | load a skill into this session |

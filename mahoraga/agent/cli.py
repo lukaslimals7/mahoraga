@@ -98,7 +98,7 @@ COMMAND_SPEC: list[tuple[str, str, str]] = [
     ("/cd", "<path>", "change the shell working dir (persists)"),
     ("/pwd", "", "where the shell runs"),
     ("/mouse", "on|off", "wheel-scroll the pane (off = native copy/paste)"),
-    ("/memory", "[show|edit|export|import]", "recent turns · show/edit files · export/import"),
+    ("/memory", "[show|view|dedupe|budget|edit|export|import]", "recent turns · show/view · dedupe · budget · edit · export/import"),
     ("/clear", "", "wipe stored memory"),
     ("/skills", "[show|import|rm]", "list / show / import / remove skills"),
     ("/skill", "<name>", "load a skill into this session"),
@@ -112,7 +112,7 @@ STATIC_ARG_POOL: dict[str, list[str]] = {
     "/tools": ["on", "off"],
     "/wheel": ["sticky", "auto", "full"],
     "/allow": ["rm"],
-    "/memory": ["show", "edit", "export", "import"],
+    "/memory": ["show", "view", "dedupe", "budget", "edit", "export", "import", "off"],
     "/skills": ["show", "import", "rm"],
 }
 COMMAND_ALIASES = {"/exit": "/quit", "/q": "/quit"}
@@ -1511,7 +1511,52 @@ def cli():
                             screen.say(f"  {line[:100]}")
                         if len(lines) > 15:
                             screen.say(f"  {DIM}… {len(lines) - 15} more lines{R0}")
-                    screen.say(f"{DIM}/memory edit <file> · export <path> · import <path>{R0}")
+                    screen.say(f"{DIM}/memory view · dedupe · budget · edit <file> · export <path> · import <path>{R0}")
+                elif sub in ("view", "browse", "v"):
+                    data = agent.memory_lines()
+                    items = []
+                    for name, title in (("memory.md", "PERSISTENT MEMORY"),
+                                        ("user.md", "USER PROFILE")):
+                        lines = data.get(name) or []
+                        items.append({"label": f"— {title} · {name} ({len(lines)}) —",
+                                      "meta": "", "value": None, "mark": False})
+                        if lines:
+                            for ln in lines:
+                                items.append({"label": ln, "meta": name,
+                                              "value": None, "mark": False})
+                        else:
+                            items.append({"label": "(empty)", "meta": name,
+                                          "value": None, "mark": False})
+                    if len(items) <= 2:
+                        screen.say(f"{DIM}memory is empty — /memory edit memory.md{R0}")
+                    else:
+                        screen.pick("memory viewer", items,
+                                    footer="↑↓ scroll · type to filter · esc close")
+                elif sub == "dedupe":
+                    rep = agent.memory_dedupe()
+                    removed = rep.get("memory.md", 0) + rep.get("user.md", 0)
+                    if removed:
+                        screen.say(f"{GREEN}✓{R0} removed {removed} duplicate line(s) "
+                                   f"{DIM}(memory.md: {rep.get('memory.md', 0)}, "
+                                   f"user.md: {rep.get('user.md', 0)}){R0}")
+                    else:
+                        screen.say(f"{DIM}no duplicates to remove{R0}")
+                elif sub == "budget":
+                    val = rest.strip().lower()
+                    cur = agent.memory_budget()
+                    if not val:
+                        shown = ("off (no cap)" if (cur is None or cur <= 0)
+                                 else f"{cur} chars/file")
+                        screen.say(f"{BOLD}memory budget{R0}: {shown}  "
+                                   f"{DIM}/memory budget <n|off>{R0}")
+                    elif val in ("off", "none", "unlimited", "0"):
+                        agent.set_memory_budget(0)
+                        screen.say(f"{GREEN}✓{R0} memory budget {BOLD}off{R0} — full memory injected")
+                    elif val.isdigit():
+                        agent.set_memory_budget(int(val))
+                        screen.say(f"{GREEN}✓{R0} memory budget: {int(val)} chars/file")
+                    else:
+                        screen.say(f"{DIM}usage: /memory budget <n|off>{R0}")
                 elif sub == "edit":
                     which = rest.strip() or "memory.md"
                     try:
@@ -1552,7 +1597,7 @@ def cli():
                     for role, content in mem.load_recent(10):
                         tag = f"{GOLD}you{R0}" if role == "user" else f"{CYAN}mahoraga{R0}"
                         screen.say(f"{tag}: {content[:90]}")
-                    screen.say(f"{DIM}/memory show · edit · export · import{R0}")
+                    screen.say(f"{DIM}/memory show · view · dedupe · budget · edit · export · import{R0}")
             elif cmd == "/skills":
                 sub, _, rest = arg.partition(" ")
                 sub = sub.strip().lower()
