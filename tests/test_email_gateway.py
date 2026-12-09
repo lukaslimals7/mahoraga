@@ -242,9 +242,9 @@ finally:
 gcfg = EmailConfig(address="x@gmail.com", password="abcd efgh ijkl mnop",
                    imap_host="imap.gmail.com")
 check("gmail app password compacted", gcfg.login_password(), "abcdefghijklmnop")
-ngcfg = EmailConfig(address="x@corp.com", password="my real pass",
+ngcfg = EmailConfig(address="x@corp.com", password="sample-plain-password",
                     imap_host="mail.corp.com")
-check("non-gmail password untouched", ngcfg.login_password(), "my real pass")
+check("non-gmail password untouched", ngcfg.login_password(), "sample-plain-password")
 pcfg = EmailConfig(address="x@gmail.com", password="  short  ",
                    imap_host="imap.gmail.com")
 check("non-16-char gmail password just trimmed", pcfg.login_password(), "short")
