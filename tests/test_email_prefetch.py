@@ -70,34 +70,45 @@ agent.refresh_system()                     # picks up EMAIL discipline
 
 # ---- a mail question gets a fresh snapshot, regardless of the model --------
 agent.send("check my latest mail")
-sysmsg = fake.payloads[-1][0]["content"]
-check("prefetch injected", "FRESH EMAIL SNAPSHOT" in sysmsg, True)
-check("snapshot has the latest UID", "UID 42" in sysmsg, True)
-check("snapshot includes pending drafts", "no drafts pending" in sysmsg, True)
+payload = fake.payloads[-1]
+sysmsg = payload[0]["content"]
+usermsg = payload[-1]["content"]
+check("prefetch injected into the user turn", "FRESH EMAIL SNAPSHOT" in usermsg, True)
+check("snapshot has the latest UID", "UID 42" in usermsg, True)
+check("snapshot includes pending drafts", "no drafts pending" in usermsg, True)
 check("email discipline in system prompt", "EMAIL:" in sysmsg, True)
+check("system prefix stays clean (cache-friendly)",
+      "FRESH EMAIL SNAPSHOT" in sysmsg, False)
 
 # ---- an unrelated message never fetches mail -------------------------------
 agent.send("write me a poem about rain")
-sysmsg2 = fake.payloads[-1][0]["content"]
+sysmsg2 = fake.payloads[-1][-1]["content"]
 check("no snapshot for unrelated", "FRESH EMAIL SNAPSHOT" in sysmsg2, False)
 
 # ---- a short follow-up after a mail turn fetches again --------------------
 agent.send("check my mail")
 agent.send("reply to it")
-sysmsg3 = fake.payloads[-1][0]["content"]
+sysmsg3 = fake.payloads[-1][-1]["content"]
 check("follow-up prefetches", "FRESH EMAIL SNAPSHOT" in sysmsg3, True)
+
+# ---- the system prefix is stable across mail turns (KV cache reuse) --------
+agent.send("check my mail")
+first_sys = fake.payloads[-1][0]["content"]
+agent.send("check my mail")
+second_sys = fake.payloads[-1][0]["content"]
+check("system prefix identical across mail turns", first_sys == second_sys, True)
 
 # ---- config switch turns it off --------------------------------------------
 agent.cfg["email_prefetch"] = False
 agent.send("check my mail")
-sysmsg4 = fake.payloads[-1][0]["content"]
+sysmsg4 = fake.payloads[-1][-1]["content"]
 check("prefetch can be disabled", "FRESH EMAIL SNAPSHOT" in sysmsg4, False)
 agent.cfg["email_prefetch"] = True
 
 # ---- disabled email -> no snapshot ----------------------------------------
 email_state.is_enabled = lambda: False
 agent.send("check my mail")
-sysmsg5 = fake.payloads[-1][0]["content"]
+sysmsg5 = fake.payloads[-1][-1]["content"]
 check("no snapshot when email disabled", "FRESH EMAIL SNAPSHOT" in sysmsg5, False)
 
 print()

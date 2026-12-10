@@ -16,24 +16,15 @@ def run_turn(user_text: str, ctx: Context, provider: LLMProvider,
              yolo: bool = False, on_thinking=None, on_tool=None,
              on_delta=None, on_reason=None, tools_on: bool = True,
              on_result=None, reasoning: bool = True,
-             on_usage=None, extra_system: str = "") -> str:
+             on_usage=None, extra_user: str = "") -> str:
     """One user turn → final assistant answer (may involve many tool calls).
 
-    ``extra_system`` is appended to the system prompt for THIS turn only (used to
-    inject a fresh inbox snapshot) and is never stored in the context history.
+    ``extra_user`` is prefixed to the user message for this turn (used to inject a
+    fresh inbox snapshot). Keeping it in the user turn — not the system prompt —
+    leaves the system+tools prefix stable so llama.cpp can reuse its KV cache.
     """
-    ctx.add_user(user_text)
+    ctx.add_user((extra_user + "\n\nUser message: " + user_text) if extra_user else user_text)
     tools = registry.schemas() if tools_on else None
-
-    def _payload() -> list[dict]:
-        payload = ctx.build_payload()
-        if extra_system:
-            if payload and payload[0].get("role") == "system":
-                payload[0] = {"role": "system",
-                              "content": payload[0]["content"] + "\n\n" + extra_system}
-            else:
-                payload.insert(0, {"role": "system", "content": extra_system})
-        return payload
 
     while True:
         reason = budget.exhausted()
@@ -44,7 +35,7 @@ def run_turn(user_text: str, ctx: Context, provider: LLMProvider,
         if on_thinking:
             on_thinking()
 
-        resp = provider.chat(_payload(), tools=tools,
+        resp = provider.chat(ctx.build_payload(), tools=tools,
                              stream=bool(on_delta), on_delta=on_delta,
                              on_reason=on_reason, reasoning=reasoning)
         budget.charge_tokens(resp.usage.get("total_tokens", 0))  # type: ignore[attr-defined]

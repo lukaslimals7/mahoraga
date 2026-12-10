@@ -6,6 +6,7 @@ from the environment on every request; never stored in config.
 """
 from __future__ import annotations
 import json, os, pathlib, time
+from urllib.parse import urlparse
 
 from .context import Context
 from .budget import Budget
@@ -127,6 +128,7 @@ class Mahoraga:
         self.turn_count = 0
         self.tools_enabled = True
         self._email_context_active = False   # last turn was about mail / used email tools
+        self._turn_provider = None           # provider in use for the current turn
 
     # ---- config ----
 
@@ -168,12 +170,22 @@ class Mahoraga:
     def _make_provider(self, name: str, pcfg: dict) -> OpenAICompat:
         key_env = pcfg.get("api_key_env", "")
         key = os.environ.get(key_env, "") if key_env else ""
+        # max_tokens: per-provider wins. A local OpenAI-compatible server should
+        # never be asked for a 65k-token completion — that reserves a huge KV cache
+        # and makes generation crawl. Clamp localhost unless explicitly overridden.
+        max_tokens = int(pcfg.get("max_tokens", self.cfg.get("max_tokens", 4096)) or 4096)
+        try:
+            host = urlparse(pcfg.get("base_url", "")).hostname or ""
+        except Exception:
+            host = ""
+        if host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") and "max_tokens" not in pcfg:
+            max_tokens = min(max_tokens, 2048)
         return OpenAICompat(
             base_url=pcfg["base_url"],
             api_key=key,
             model=pcfg.get("model", ""),
             temperature=self.cfg.get("temperature", 0.7),
-            max_tokens=self.cfg.get("max_tokens", 4096),
+            max_tokens=max_tokens,
         )
 
     # ---- provider registry ----
@@ -610,9 +622,27 @@ class Mahoraga:
     def cancel(self) -> None:
         """Stop the reply being generated right now (Ctrl+C / /stop)."""
         try:
-            self.provider.cancel()
+            (self._turn_provider or self.provider).cancel()
         except Exception:
             pass
+
+    def _mail_turn(self, text: str) -> bool:
+        """True when this message asks about mail or continues a mail thread."""
+        from .mail_intent import is_followup, wants_mail
+        return bool(wants_mail(text) or (self._email_context_active and is_followup(text)))
+
+    def _turn_provider_for(self, text: str):
+        """Pick the provider for this turn — optionally cloud for email turns.
+
+        Config ``"email_provider": "<name>"``: when set (and different from the
+        active provider), mail turns run on that provider while chat stays local.
+        """
+        mail_turn = self._mail_turn(text)
+        name = self.cfg.get("email_provider")
+        if (mail_turn and name and name in self.cfg.get("providers", {})
+                and name != self.active_name()):
+            return self._make_provider(name, self.cfg["providers"][name]), name
+        return self.provider, self.active_name()
 
     def _email_snapshot(self, text: str) -> str:
         """A fresh inbox snapshot for a mail question, or "".
@@ -623,10 +653,7 @@ class Mahoraga:
         """
         if not self.cfg.get("email_prefetch", True) or not self.tools_enabled:
             return ""
-        from .mail_intent import is_followup, wants_mail
-        mail_ask = wants_mail(text)
-        followup = self._email_context_active and is_followup(text)
-        if not (mail_ask or followup):
+        if not self._mail_turn(text):
             self._email_context_active = False
             return ""
         try:
@@ -654,6 +681,7 @@ class Mahoraga:
                         max_tokens=self.cfg.get("budget_tokens", 32_000))
         reasoning = bool(self.cfg.get("reasoning", True))
         snapshot = self._email_snapshot(text)
+        provider, _pname = self._turn_provider_for(text)
         used_email = {"v": False}
 
         def _on_tool(name, args):
@@ -662,13 +690,17 @@ class Mahoraga:
             if on_tool:
                 on_tool(name, args)
 
-        answer = run_turn(text, self.ctx, self.provider, self.registry, budget,
-                          yolo=self.yolo, on_thinking=on_thinking,
-                          on_tool=_on_tool, on_delta=on_delta,
-                          on_reason=on_reason if reasoning else None,
-                          tools_on=self.tools_enabled, on_result=on_result,
-                          reasoning=reasoning, on_usage=on_usage,
-                          extra_system=snapshot)
+        self._turn_provider = provider
+        try:
+            answer = run_turn(text, self.ctx, provider, self.registry, budget,
+                              yolo=self.yolo, on_thinking=on_thinking,
+                              on_tool=_on_tool, on_delta=on_delta,
+                              on_reason=on_reason if reasoning else None,
+                              tools_on=self.tools_enabled, on_result=on_result,
+                              reasoning=reasoning, on_usage=on_usage,
+                              extra_user=snapshot)
+        finally:
+            self._turn_provider = None
         if snapshot or used_email["v"]:
             self._email_context_active = True
         mem.save_message("user", text)
