@@ -971,6 +971,20 @@ def cli():
     if sys.stdin.isatty():
         approval.ui_ask = screen.request_approval
 
+    # Prefill the local model's system+tools prefix in the background so the
+    # first real turn does not pay a 10–30s prefill (llama.cpp caches the KV).
+    def _warm_local():
+        try:
+            if agent.cfg.get("warmup", False) and agent._compact_tools_for(agent.provider):
+                agent.warmup()
+        except Exception:
+            pass
+
+    def _warm_async():
+        threading.Thread(target=_warm_local, daemon=True).start()
+
+    _warm_async()
+
     # ---- input history (persisted) + tab completion ----
     import pathlib
     hist_path = pathlib.Path.home() / ".mahoraga" / "history"
@@ -1194,6 +1208,7 @@ def cli():
         if picked:
             screen.say(f"{DIM}model -> {agent.set_model(picked)}{R0}")
             refresh_statusbar()
+            _warm_async()
 
     def _provider_items() -> list[dict]:
         cur = agent.active_name()
@@ -1233,6 +1248,7 @@ def cli():
             return
         screen.say(f"{DIM}provider -> {name} ({agent.current_model()}){R0}")
         refresh_statusbar()
+        _warm_async()
         if not agent.provider_key_ok():
             screen.say(f"{RED}⚠ {agent.active_cfg().get('api_key_env')} not set — "
                        f"/key {name} <key>{R0}")
@@ -1342,6 +1358,7 @@ def cli():
                         name = agent.switch_provider(arg)
                         screen.say(f"{DIM}provider -> {name} ({agent.current_model()}){R0}")
                         refresh_statusbar()
+                        _warm_async()
                         if not agent.provider_key_ok():
                             screen.say(f"{RED}⚠ {agent.active_cfg().get('api_key_env')} not set in env{R0}")
                     except ValueError as e:
@@ -1426,6 +1443,7 @@ def cli():
                     else:
                         screen.say(f"{DIM}model -> {agent.set_model(picked)}{R0}")
                         refresh_statusbar()
+                        _warm_async()
                 else:
                     _list_models()
             elif cmd == "/tools":

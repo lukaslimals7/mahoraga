@@ -120,7 +120,18 @@ class Mahoraga:
             max_tokens=self.cfg.get("context_window", 8192),
         )
         self.refresh_context_window()   # set the real, per-model ctx window
-        for role, content in mem.load_recent(30):
+        # Restored history is part of the first prompt. A local model does not
+        # need 30 messages of it — that is pure prefill latency — so default to 8
+        # for a localhost provider (override with history_limit / local_history_limit).
+        history_limit = int(self.cfg.get("history_limit", 30) or 30)
+        try:
+            _host = urlparse(getattr(self.provider, "base_url", "")).hostname or ""
+        except Exception:
+            _host = ""
+        if _host in ("localhost", "127.0.0.1", "::1", "0.0.0.0") and "history_limit" not in self.cfg:
+            history_limit = min(history_limit,
+                                int(self.cfg.get("local_history_limit", 8) or 8))
+        for role, content in mem.load_recent(history_limit):
             if role == "user":
                 self.ctx.add_user(content)
             elif role == "assistant":
@@ -626,6 +637,26 @@ class Mahoraga:
         except Exception:
             pass
 
+    def warmup(self) -> bool:
+        """Prefill the system+tools prefix so the first real turn is fast.
+
+        llama.cpp keeps a KV cache for the common prefix; priming it in the
+        background hides the 10–30s prefill a 1B model pays on its first turn.
+        Used for local providers (and only when ``warmup`` is not disabled).
+        """
+        if not self.tools_enabled or not self.cfg.get("warmup", False):
+            return False
+        try:
+            compact = self._compact_tools_for(self.provider)
+            tools = self.registry.schemas(compact=compact)
+            messages = self.ctx.build_payload() + [
+                {"role": "user", "content": "warmup"}]
+            self.provider.chat(messages, tools=tools, stream=False,
+                               reasoning=False, max_tokens=1)
+            return True
+        except Exception:
+            return False
+
     def _mail_turn(self, text: str) -> bool:
         """True when this message asks about mail or continues a mail thread."""
         from .mail_intent import is_followup, wants_mail
@@ -643,6 +674,16 @@ class Mahoraga:
                 and name != self.active_name()):
             return self._make_provider(name, self.cfg["providers"][name]), name
         return self.provider, self.active_name()
+
+    def _compact_tools_for(self, provider) -> bool:
+        """Compact tool schemas for small/local models (config override wins)."""
+        if "tools_compact" in self.cfg:
+            return bool(self.cfg["tools_compact"])
+        try:
+            host = urlparse(getattr(provider, "base_url", "")).hostname or ""
+        except Exception:
+            host = ""
+        return host in ("localhost", "127.0.0.1", "::1", "0.0.0.0")
 
     def _email_snapshot(self, text: str) -> str:
         """A fresh inbox snapshot for a mail question, or "".
@@ -682,6 +723,7 @@ class Mahoraga:
         reasoning = bool(self.cfg.get("reasoning", True))
         snapshot = self._email_snapshot(text)
         provider, _pname = self._turn_provider_for(text)
+        compact = self._compact_tools_for(provider)
         used_email = {"v": False}
 
         def _on_tool(name, args):
@@ -698,7 +740,7 @@ class Mahoraga:
                               on_reason=on_reason if reasoning else None,
                               tools_on=self.tools_enabled, on_result=on_result,
                               reasoning=reasoning, on_usage=on_usage,
-                              extra_user=snapshot)
+                              extra_user=snapshot, compact_tools=compact)
         finally:
             self._turn_provider = None
         if snapshot or used_email["v"]:

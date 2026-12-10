@@ -72,6 +72,59 @@ c = build(no_route, "c.json")
 check("no email_provider -> mail stays local",
       c._turn_provider_for("check my mail")[1], "local")
 
+# ---- compact schemas for local, full for cloud ---------------------------
+full_n = len(json.dumps(a.registry.schemas()))
+compact_n = len(json.dumps(a.registry.schemas(compact=True)))
+check("real tool schemas shrink", compact_n < full_n, True)
+print(f"   (tool schema chars {full_n} -> {compact_n})")
+check("local uses compact tools", a._compact_tools_for(a.provider), True)
+check("cloud uses full tools",
+      a._compact_tools_for(a._make_provider("cloud", base["providers"]["cloud"])), False)
+a.cfg["tools_compact"] = False
+check("tools_compact override wins", a._compact_tools_for(a.provider), False)
+a.cfg.pop("tools_compact", None)
+
+# ---- restored history is capped for local --------------------------------
+for i in range(20):
+    memdb.save_message("user", f"msg {i} " + "x" * 80)
+local_hist = build({**base, "active": "local"}, "hist_local.json")
+check("local restores 8 history msgs", len(local_hist.ctx.messages), 8)
+cloud_cfg = json.loads(json.dumps(base))
+cloud_cfg["active"] = "cloud"
+cloud_hist = build(cloud_cfg, "hist_cloud.json")
+check("cloud restores all 20 history msgs", len(cloud_hist.ctx.messages), 20)
+
+# ---- warm-up: prefill the prefix with a 1-token request -------------------
+class WarmProvider:
+    def __init__(self):
+        self.calls = []
+        self.max_tokens = 2048
+        self.base_url = "http://127.0.0.1:9/v1"
+
+    def chat(self, messages, tools=None, stream=False, on_delta=None,
+             on_reason=None, reasoning=True, max_tokens=None):
+        self.calls.append({"messages": messages, "tools": tools,
+                           "max_tokens": max_tokens, "reasoning": reasoning})
+        from mahoraga.llm.provider import ChatResponse
+        return ChatResponse(content="", tool_calls=[], usage={})
+
+    def cancel(self):
+        pass
+
+
+wp = WarmProvider()
+a.provider = wp  # type: ignore[assignment]
+a.cfg["warmup"] = True
+check("warmup ran", a.warmup(), True)
+call = wp.calls[-1]
+check("warmup asks for 1 token", call["max_tokens"], 1)
+check("warmup sends tools", isinstance(call["tools"], list) and len(call["tools"]) > 0, True)
+check("warmup disables reasoning", call["reasoning"], False)
+check("warmup includes the system prompt", call["messages"][0]["role"], "system")
+a.cfg["warmup"] = False
+check("warmup can be disabled", a.warmup(), False)
+a.cfg["warmup"] = True
+
 print()
 if fails:
     print(f"{len(fails)} FAILED: {fails}")

@@ -13,7 +13,7 @@ class LLMProvider(ABC):
     @abstractmethod
     def chat(self, messages: list[dict], tools: list[dict] | None = None,
              stream: bool = False, on_delta=None, on_reason=None,
-             reasoning: bool = True) -> dict:
+             reasoning: bool = True, max_tokens: int | None = None) -> dict:
         """Return {content, tool_calls, usage} — never raises on tool calls.
         `reasoning=False` asks the backend to skip its thinking block."""
         ...

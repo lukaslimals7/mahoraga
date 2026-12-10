@@ -357,13 +357,14 @@ class OpenAICompat(LLMProvider):
             return None, str(e)
 
     def chat(self, messages, tools=None, stream=False,
-             on_delta=None, on_reason=None, reasoning: bool = True) -> ChatResponse:
+             on_delta=None, on_reason=None, reasoning: bool = True,
+             max_tokens: int | None = None) -> ChatResponse:
         self._cancel.clear()
         body = {
             "model": self.model,
             "messages": messages,
             "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
+            "max_tokens": max_tokens if max_tokens is not None else self.max_tokens,
             "stream": bool(stream and on_delta),
         }
         if tools:

@@ -16,7 +16,8 @@ def run_turn(user_text: str, ctx: Context, provider: LLMProvider,
              yolo: bool = False, on_thinking=None, on_tool=None,
              on_delta=None, on_reason=None, tools_on: bool = True,
              on_result=None, reasoning: bool = True,
-             on_usage=None, extra_user: str = "") -> str:
+             on_usage=None, extra_user: str = "",
+             compact_tools: bool = False) -> str:
     """One user turn → final assistant answer (may involve many tool calls).
 
     ``extra_user`` is prefixed to the user message for this turn (used to inject a
@@ -24,7 +25,7 @@ def run_turn(user_text: str, ctx: Context, provider: LLMProvider,
     leaves the system+tools prefix stable so llama.cpp can reuse its KV cache.
     """
     ctx.add_user((extra_user + "\n\nUser message: " + user_text) if extra_user else user_text)
-    tools = registry.schemas() if tools_on else None
+    tools = registry.schemas(compact=compact_tools) if tools_on else None
 
     while True:
         reason = budget.exhausted()
