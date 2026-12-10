@@ -18,23 +18,37 @@ import re
 _SENSITIVE_DIRS = (
     ".ssh", ".aws", ".gnupg", ".gpg", ".kube", ".docker", ".hermes",
     ".mahoraga", ".password-store", ".config/gh", ".config/gcloud",
-    ".local/share/keyrings",
+    ".config/op", ".config/1Password", ".config/age", ".config/sops",
+    ".config/Bitwarden", ".local/share/keyrings", ".mozilla", ".thunderbird",
 )
 
 # Exact (lowercase) filenames that are credentials.
 _SENSITIVE_NAMES = {
     ".env", ".netrc", ".pgpass", ".npmrc", ".pypirc", ".my.cnf",
+    ".git-credentials", ".bash_history", ".zsh_history", ".python_history",
+    ".node_repl_history", ".wget-hsts", ".lesshst", ".viminfo",
     "credentials", "credentials.json", "secrets", "secrets.json",
+    "password", "passwd", "secret",
     "service_account.json", "token", "tokens.json", "auth.json",
 }
 
-# Private-key filename prefixes (id_rsa, id_ed25519, id_ed25519_work, ...).
+# Private-key filename prefixes.
 _SENSITIVE_PREFIXES = ("id_rsa", "id_dsa", "id_ecdsa", "id_ed25519")
 
-# Key/credential file types.
+# Credential-ish names that start with a dotted/suffixed marker. Keeping these
+# specific avoids blocking source files such as `secret_paths.py`.
+_SENSITIVE_STARTS = (
+    "secret.", "secrets.", "password.", "passwords.", "credential.",
+    "credentials.", "apikey.", "api_key.", "api-key.",
+)
+
+# Key/credential file types and marker suffixes.
 _SENSITIVE_SUFFIXES = (
     ".pem", ".key", ".p12", ".pfx", ".kdbx", ".jks", ".keystore",
-    ".ovpn", ".mobileconfig", ".ppk", ".gpg", ".asc",
+    ".ovpn", ".mobileconfig", ".ppk", ".gpg", ".asc", ".age", ".sops",
+    ".enc", ".p8",
+    ".secret", "-secret", ".password", "-password", ".credentials",
+    "-credentials", ".apikey", "-apikey", ".api-key", "-api-key",
 )
 
 # Never attach/read system files that commonly hold secrets.
@@ -45,11 +59,14 @@ _DENY_ROOTS = ("/etc", "/root", "/boot", "/proc", "/sys", "/dev")
 _SECRET_CMD = re.compile(
     r"(?:^|[\s'\"=:(])(?:~|\$HOME|/home/[^/\s]+)?/?"
     r"(?:\.ssh|\.aws|\.gnupg|\.gpg|\.kube|\.docker|\.hermes|\.mahoraga|"
-    r"\.password-store|\.config/gh|\.config/gcloud)(?:/|\b)"
+    r"\.password-store|\.config/gh|\.config/gcloud|\.config/op|"
+    r"\.config/1Password|\.config/age|\.config/sops)(?:/|\b)"
+    r"|(?:^|[\s'\"=:(/])(?:\.bash_history|\.zsh_history|\.python_history|"
+    r"\.git-credentials|\.netrc|\.pgpass|\.npmrc|\.pypirc)\b"
     r"|\b(?:id_rsa|id_dsa|id_ecdsa|id_ed25519(?:[_-][\w-]+)?)\b"
-    r"|(?:^|[\s'\"=:(])\.env(?:\.[\w-]+)?\b"
+    r"|(?:^|[\s'\"=:(/])\.env(?:\.[\w-]+)?\b"
     r"|\b(?:credentials|secrets)(?:\.json)?\b"
-    r"|\b[\w.-]+\.(?:pem|key|p12|pfx|kdbx|jks|keystore|ovpn|ppk|gpg|asc)\b",
+    r"|\b[\w.-]+\.(?:pem|key|p12|pfx|kdbx|jks|keystore|ovpn|ppk|gpg|asc|age|sops|enc|p8)\b",
     re.I,
 )
 
@@ -69,7 +86,8 @@ def _reason_for(p: pathlib.Path, home: pathlib.Path) -> str | None:
         pass
     name = p.name
     low = name.lower()
-    if low in _SENSITIVE_NAMES or low.startswith(".env"):
+    if (low in _SENSITIVE_NAMES or low.startswith(".env")
+            or low.startswith(_SENSITIVE_STARTS)):
         return f"sensitive file {name!r}"
     for pref in _SENSITIVE_PREFIXES:
         if low.startswith(pref):

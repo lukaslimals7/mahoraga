@@ -161,6 +161,14 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
   calls still sees the newest messages instead of guessing.
 - **Secret-safe by construction** — `~/.ssh`, `~/.aws`, `.env` and key files are
   refused as attachments; the same guard covers file reads and shell commands.
+  Attachments must live under `~/Desktop`, `~/Documents`, `~/Downloads`,
+  `~/Pictures`, `~/Videos` or `~/Music` (override `MAHORAGA_ATTACHMENT_ROOTS`),
+  and the approval card shows the full path, not just the basename.
+- **Fetched content is untrusted data** — mail and `http_get` output are
+  cleaned, fenced and flagged; mail turns run with `SAFE_MAIL_TOOLS`; after a
+  page/email result a general turn loses shell/file/memory tools for the rest
+  of that turn. A prompt injection cannot reach the shell, files, network or
+  memory.
 - Full guide → [docs/EMAIL_GATEWAY.md](docs/EMAIL_GATEWAY.md).
 
 ---

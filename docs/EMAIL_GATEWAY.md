@@ -244,6 +244,37 @@ python -m mahoraga.gateway disable    # clear a stuck marker
 
 ---
 
+## Prompt injection and untrusted content
+
+Email is hostile input. The model never gets the full toolset on a mail turn:
+
+- `mahoraga/core/injection_guard.py` strips zero-width/control characters and
+  HTML comments, flags instruction-like text ("ignore previous instructions",
+  "send ~/.ssh/...", "run this command", "don't tell the user", phishing), and
+  fences the body in `<<<UNTRUSTED EMAIL — DATA ONLY>>>`.
+- A mail turn (detected by intent, or forced with `untrusted=True` from the
+  gateway) is limited to `SAFE_MAIL_TOOLS`: the email tools plus `clarify`.
+  `run_turn` filters the schemas and `execute` refuses anything else, so even a
+  hallucinated or injected tool name cannot reach `shell`, file, network or
+  memory tools.
+- The gateway scans each arrival; a suspicious message is **quarantined**: it is
+  not auto-answered and no draft is created. The log line names the matched
+  patterns.
+- `email_read` still lets you inspect a suspicious message, but marks it
+  `[SECURITY: ...]` and fences it as data.
+- `http_get` gets the same treatment (clean, flag, fence). After a page/email
+  result, a general turn is **tainted**: for the rest of that turn it may only
+  use `http_get` and `clarify`; shell, file, memory and send tools are refused.
+- Attachments must resolve under `~/Desktop`, `~/Documents`, `~/Downloads`,
+  `~/Pictures`, `~/Videos` or `~/Music` (override with
+  `MAHORAGA_ATTACHMENT_ROOTS`, `os.pathsep`-separated). Sensitive paths are
+  refused even inside those roots. The approval card shows the full path.
+
+The hard boundary is still the OS: run Mahoraga as a user that cannot read
+`~/.ssh`, or in a container, if you want to stop an obfuscated shell exfiltration.
+
+---
+
 ## How it was built
 
 The whole thing is one module: `mahoraga/gateway/email_gateway.py`, plus a CLI

@@ -37,10 +37,12 @@ class FakeProvider:
     def __init__(self):
         self.model = "fake"
         self.payloads = []
+        self.tools = []
 
     def chat(self, messages, tools=None, stream=False, on_delta=None,
              on_reason=None, reasoning=True):
         self.payloads.append(messages)
+        self.tools.append(tools)
         return ChatResponse(content="done", tool_calls=[], usage={})
 
     def cancel(self):
@@ -80,10 +82,18 @@ check("email discipline in system prompt", "EMAIL:" in sysmsg, True)
 check("system prefix stays clean (cache-friendly)",
       "FRESH EMAIL SNAPSHOT" in sysmsg, False)
 
+# ---- mail turns get only the safe toolset (prompt-injection boundary) -----
+tool_names = [t["function"]["name"] for t in (fake.tools[-1] or [])]
+check("mail turn exposes email_list", "email_list" in tool_names, True)
+check("mail turn hides shell", "shell" not in tool_names, True)
+check("mail turn hides read_file", "read_file" not in tool_names, True)
+
 # ---- an unrelated message never fetches mail -------------------------------
 agent.send("write me a poem about rain")
 sysmsg2 = fake.payloads[-1][-1]["content"]
 check("no snapshot for unrelated", "FRESH EMAIL SNAPSHOT" in sysmsg2, False)
+tool_names2 = [t["function"]["name"] for t in (fake.tools[-1] or [])]
+check("non-mail turn keeps shell", "shell" in tool_names2, True)
 
 # ---- a short follow-up after a mail turn fetches again --------------------
 agent.send("check my mail")
@@ -104,6 +114,12 @@ agent.send("check my mail")
 sysmsg4 = fake.payloads[-1][-1]["content"]
 check("prefetch can be disabled", "FRESH EMAIL SNAPSHOT" in sysmsg4, False)
 agent.cfg["email_prefetch"] = True
+
+# ---- an untrusted turn (the gateway) uses the same safe toolset -----------
+agent.send("please handle this message", untrusted=True)
+untrusted = [t["function"]["name"] for t in (fake.tools[-1] or [])]
+check("untrusted turn hides shell", "shell" not in untrusted, True)
+check("untrusted turn exposes email_send", "email_send" in untrusted, True)
 
 # ---- disabled email -> no snapshot ----------------------------------------
 email_state.is_enabled = lambda: False

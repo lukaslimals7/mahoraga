@@ -47,12 +47,20 @@ try:
 
     check("normal file allowed", sp.is_sensitive_path("~/Desktop/resume.pdf"), None)
     check("normal dir allowed", sp.is_sensitive_path("~/Desktop"), None)
+    check("own module source allowed",
+          sp.is_sensitive_path(pathlib.Path(__file__).parent.parent /
+                               "mahoraga/core/secret_paths.py"), None)
+    check("password.txt blocked", bool(sp.is_sensitive_path("~/password.txt")), True)
 
     # ---- shell command guard ---------------------------------------------
     for cmd in ("cat ~/.ssh/id_ed25519",
                 "cat $HOME/.ssh/id_ed25519",
                 "python -c \"open('/home/x/.ssh/id_ed25519').read()\"",
                 "grep foo .env",
+                "cat ~/.env",
+                "cat ~/.bash_history",
+                "cat ~/.config/op/secret.json",
+                "cat ~/backup.age",
                 "ls ~/.aws"):
         check(f"cmd blocked: {cmd}", bool(sp.command_reason(cmd)), True)
     check("normal cmd allowed", sp.command_reason("ls -la"), None)
