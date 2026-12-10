@@ -5,6 +5,7 @@ Offline — IMAP/SMTP and the approval prompt are monkeypatched.
 Run: python3 tests/test_email_tools.py
 """
 import os
+import pathlib
 import sys
 import tempfile
 import types
@@ -300,6 +301,51 @@ check("oversize attachment errors",
       et.email_draft(to="bob@mail.com", subject="x", body="y",
                      attachments=[str(_pdf)], new_thread=True).startswith('{"error"'), True)
 et.MAX_FILE_BYTES = _orig_cap
+
+
+# ---- 6c. sensitive attachments are refused at the tool layer --------------
+check("draft refuses ssh key attachment",
+      et.email_draft(to="bob@mail.com", subject="x", body="hi",
+                     attachments=["~/.ssh/id_ed25519"], new_thread=True
+                     ).startswith('{"error"'), True)
+check("draft refuses .env attachment",
+      et.email_draft(to="bob@mail.com", subject="x", body="hi",
+                     attachments=["~/.env"], new_thread=True
+                     ).startswith('{"error"'), True)
+
+_sec = pathlib.Path(tempfile.mkdtemp())
+(_sec / "id_rsa").write_text("key")
+(_sec / "ok.pdf").write_text("pdf")
+check("draft refuses a directory containing a key",
+      et.email_draft(to="bob@mail.com", subject="x", body="hi",
+                     attachments=[str(_sec)], new_thread=True
+                     ).startswith('{"error"'), True)
+
+# symlink to a key is caught by resolving the path
+_old_home = os.environ.get("HOME")
+_h = pathlib.Path(tempfile.mkdtemp())
+os.environ["HOME"] = str(_h)
+(_h / ".ssh").mkdir()
+(_h / ".ssh" / "id_ed25519").write_text("key")
+_link = _h / "innocent"
+_link.symlink_to(_h / ".ssh" / "id_ed25519")
+check("draft refuses a symlink to a key",
+      et.email_draft(to="bob@mail.com", subject="x", body="hi",
+                     attachments=[str(_link)], new_thread=True
+                     ).startswith('{"error"'), True)
+if _old_home is None:
+    os.environ.pop("HOME", None)
+else:
+    os.environ["HOME"] = _old_home
+
+# a draft created out-of-band with a sensitive attachment is refused at send
+et._DRAFTS["sshpoison"] = {
+    "to": "bob@mail.com", "subject": "x", "body": "hi",
+    "attachments": ["~/.ssh/id_ed25519"], "in_reply_to": "", "references": ""}
+et._approve_send = lambda draft: True
+check("send refuses a sensitive attachment",
+      et.email_send("sshpoison").startswith('{"error"'), True)
+check("poisoned draft is kept", "sshpoison" in et._DRAFTS, True)
 
 
 # ---- 7. security gate -----------------------------------------------------

@@ -159,6 +159,8 @@ That's the whole design. The core loop is ~50 lines; everything else is the part
 - **Latest mail on any model** — a mail question makes the runtime fetch the inbox
   itself and inject a fresh snapshot, so a small local model that ignores tool
   calls still sees the newest messages instead of guessing.
+- **Secret-safe by construction** — `~/.ssh`, `~/.aws`, `.env` and key files are
+  refused as attachments; the same guard covers file reads and shell commands.
 - Full guide → [docs/EMAIL_GATEWAY.md](docs/EMAIL_GATEWAY.md).
 
 ---

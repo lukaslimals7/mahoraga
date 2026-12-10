@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os, json, re, shlex, subprocess, urllib.request
 
+from ..core.secret_paths import command_reason, is_sensitive_path
 from ..tools.shell_session import ShellSession
 
 # ONE persistent shell session: cd / export / source venv all stick across
@@ -44,6 +45,9 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None,
 
     def read_file(path: str, max_lines: int = 400) -> str:
         p = _resolve(path)
+        reason = is_sensitive_path(p)
+        if reason:
+            return json.dumps({"error": f"refusing to read {path!r}: {reason}"})
         if not os.path.isfile(p):
             return json.dumps({"error": f"not found: {p}"})
         with open(p, "r", errors="replace") as f:
@@ -61,12 +65,18 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None,
 
     def search_files(query: str, root: str = ".") -> str:
         root = _resolve(root)
+        reason = is_sensitive_path(root)
+        if reason:
+            return json.dumps({"error": f"refusing to search {root!r}: {reason}"})
         hits = []
-        for dirpath, _, files in os.walk(root):
+        for dirpath, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
             if any(x in dirpath for x in (".git", "node_modules", "__pycache__")):
                 continue
             for fn in files:
                 fp = os.path.join(dirpath, fn)
+                if is_sensitive_path(fp):
+                    continue
                 try:
                     with open(fp, "r", errors="ignore") as f:
                         for i, line in enumerate(f, 1):
@@ -86,6 +96,9 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None,
 
     def list_dir(path: str = ".") -> str:
         p = _resolve(path)
+        reason = is_sensitive_path(p)
+        if reason:
+            return json.dumps({"error": f"refusing to list {path!r}: {reason}"})
         try:
             entries = sorted(os.listdir(p))
             return "\n".join(entries) if entries else "(empty)"
@@ -99,6 +112,9 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None,
         list_dir)
 
     def shell(command: str, timeout: int = 60) -> str:
+        reason = command_reason(command)
+        if reason:
+            return json.dumps({"error": f"refusing to run: {reason}"})
         try:
             out, code, cwd = _SESSION.run(command, timeout)
             SHELL_STATE["cwd"] = cwd
@@ -138,6 +154,9 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None,
 
     def write_file(path: str, content: str) -> str:
         p = _resolve(path)
+        reason = is_sensitive_path(p)
+        if reason:
+            return json.dumps({"error": f"refusing to write {path!r}: {reason}"})
         os.makedirs(os.path.dirname(p) or ".", exist_ok=True)
         with open(p, "w") as f:
             f.write(content)
@@ -145,6 +164,9 @@ def register_all(reg, data_dir: str = "~/.mahoraga", memory=None, skills=None,
 
     def edit_file(path: str, find: str, replace: str) -> str:
         p = _resolve(path)
+        reason = is_sensitive_path(p)
+        if reason:
+            return json.dumps({"error": f"refusing to edit {path!r}: {reason}"})
         try:
             with open(p) as f:
                 text = f.read()

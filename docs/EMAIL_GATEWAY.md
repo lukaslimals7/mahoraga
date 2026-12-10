@@ -140,6 +140,14 @@ takes a file path or a folder (a folder attaches the files inside it), sends
 them as proper base64 MIME attachments, and lists them in the draft preview.
 25 MB per file / total limit (Gmail's cap).
 
+**Secrets are refused at the tool layer.** `~/.ssh`, `~/.aws`, `~/.gnupg`,
+`.env`, `credentials`, `id_*` keys and `.pem`/`.key`/`.p12`/… files are blocked
+as attachments. The same guard covers `read_file`, `write_file`, `edit_file`,
+`list_dir`, `search_files` and shell commands that name those paths, and
+`email_send` re-checks a stored draft before sending. This is deliberately not
+model judgement: a model mistake or a prompt injection cannot turn read access
+into exfiltration.
+
 In the TUI you just ask, e.g.:
 
 ```

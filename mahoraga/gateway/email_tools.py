@@ -31,6 +31,7 @@ from email.mime.multipart import MIMEMultipart
 from email.mime.text import MIMEText
 from email.utils import formatdate, parseaddr
 
+from ..core.secret_paths import is_sensitive_path
 from . import email_drafts, email_state
 from .email_gateway import EmailConfig, _decode_mime_header, _extract_body
 from .email_text import (agent_chatter, prepare_outgoing, sanitize_body,
@@ -238,6 +239,10 @@ def _resolve_attachments(items) -> tuple[list[str] | None, str | None]:
         if not isinstance(raw, str) or not raw.strip():
             continue
         p = pathlib.Path(os.path.expanduser(raw.strip()))
+        reason = is_sensitive_path(p)
+        if reason:
+            return None, json.dumps({
+                "error": f"refusing to attach {raw!r}: {reason}"})
         if not p.exists():
             return None, json.dumps({"error": f"attachment not found: {raw}"})
         if p.is_dir():
@@ -248,6 +253,10 @@ def _resolve_attachments(items) -> tuple[list[str] | None, str | None]:
         else:
             files = [p]
         for f in files:
+            reason = is_sensitive_path(f)
+            if reason:
+                return None, json.dumps({
+                    "error": f"refusing to attach {f.name!r}: {reason}"})
             size = f.stat().st_size
             if size > MAX_FILE_BYTES:
                 return None, json.dumps({
@@ -431,6 +440,13 @@ def email_send(draft_id: str) -> str:
             "hint": "the draft is still here — rewrite it with email_draft/email_reply.",
         })
     files = draft.get("attachments") or []
+    for path in files:
+        path_reason = is_sensitive_path(path)
+        if path_reason:
+            return json.dumps({
+                "error": f"refusing to send: attachment {path!r} is {path_reason}",
+                "hint": "remove the attachment or choose a non-sensitive file.",
+            })
     if files:
         msg = MIMEMultipart("mixed")
         msg.attach(MIMEText(body, "plain", "utf-8"))

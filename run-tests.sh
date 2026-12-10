@@ -16,7 +16,9 @@ done
 # Run every test inside a throwaway TMPDIR and delete it on exit. Tests call
 # tempfile.mkdtemp(), which honours TMPDIR, so nothing (configs, keys, memory
 # files) is left behind after a run. Hygiene: no stray artifacts in /tmp.
-TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/mahoraga-tests.XXXXXX")
+# Use /tmp for the throwaway test root, not the agent scratch (which lives under
+# ~/.hermes and is deliberately blocked by the secret-path guard).
+TMPROOT=$(mktemp -d /tmp/mahoraga-tests.XXXXXX)
 export TMPDIR="$TMPROOT"
 LOG="$TMPROOT/test.log"
 cleanup() { rm -rf "$TMPROOT" /tmp/mahoraga-smoke; }
